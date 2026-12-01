@@ -78,10 +78,11 @@ def configure_api_key() -> None:
 @dataclass(slots=True)
 class Config:
     """Runtime settings for Steam access, scraping, output, and logging."""
+
     API_KEY: Secret = field(default_factory=lambda: Secret(get_api_key()))
     STEAM_ID: str | None = field(default_factory=lambda: _get_env("STEAM_ID"))
     STEAM_VANITY: str | None = field(default_factory=lambda: _get_env("STEAM_VANITY"))
-    MAX_PAGES: int = 20
+    MAX_PAGES: int | None = None
     MAX_WORKERS: int = 16
     REVIEWS_FILE: str = "steam_reviews.csv"
     ACHIEVEMENTS_FILE: str = "steam_achievements.csv"

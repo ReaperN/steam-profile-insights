@@ -1,8 +1,11 @@
 # Steam Profile Insights
 
+This README describes the upcoming, unreleased 2.0.0 version. The latest
+published release may not yet include all features documented here.
+
 [![CI](https://github.com/ReaperN/steam-profile-insights/actions/workflows/ci.yml/badge.svg)](https://github.com/ReaperN/steam-profile-insights/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.13%2B-blue.svg)](https://www.python.org/)
-[![Pyright](https://img.shields.io/badge/type%20checking-Pyright%20strict-4B32C3.svg)](https://microsoft.github.io/pyright/)
+[![Pyright](<https://img.shields.io/badge/type%20checking-Pyright%20strict-4B32C3.svg>)](https://microsoft.github.io/pyright/)
 [![Latest Release](https://img.shields.io/github/v/release/ReaperN/steam-profile-insights)](https://github.com/ReaperN/steam-profile-insights/releases/latest)
 [![License](https://img.shields.io/github/license/ReaperN/steam-profile-insights)](LICENSE)
 
@@ -20,19 +23,30 @@ Example Steam Hunters profile:
 
 The application:
 
-- fetches Steam reviews for a configured user with Playwright
+- fetches publicly accessible Steam reviews over HTTP
 - loads the user's games through the Steam Web API
-- fetches achievements for played games concurrently
+- fetches achievements for all owned games concurrently, including games with no
+  recorded playtime
 - retries transient achievement-request failures
 - writes reviews and achievement data to separate CSV files
+- opens a local dashboard after a successful export
 
 The project targets Python 3.13 and bootstraps a local virtual environment
 automatically when run outside one.
 
 ## Features
 
-- Playwright-based review scraping
+- Browser-free review scraping with Requests and BeautifulSoup
+- Steam link preview text and spoiler text included in review exports
 - Steam Web API integration
+- Tkinter dashboard with a dark appearance and blue accents for searching
+  reviews and filtering/sorting per-game achievement progress
+- `--gui-only` option to reopen existing CSV exports without contacting Steam
+- Native dark dashboard title bar on Windows 11; other platforms use their
+  window manager's styling
+- Achievement progress messages in 5% steps, with a configurable "nearly
+  complete" threshold (90% by default)
+- `--no-gui` option for headless or CSV-only runs
 - Parallel achievement requests with `ThreadPoolExecutor`
 - One HTTP session per worker thread
 - Retry handling for timeouts, HTTP 429, HTTP 5xx, and other transient errors
@@ -50,10 +64,12 @@ automatically when run outside one.
 - A Steam64 ID
 - A Steam vanity name
 - Internet access when running the scraper
+- Tkinter for the dashboard (usually included with Python; some Linux
+  installations require a separate Tk package)
 
 The required runtime packages are:
 
-- `playwright`
+- `beautifulsoup4`
 - `keyring`
 - `requests`
 - `tenacity`
@@ -72,11 +88,11 @@ function docstrings.
 
 The application reads these environment variables:
 
-| Variable | Description |
-| --- | --- |
+| Variable        | Description                                           |
+| --------------- | ----------------------------------------------------- |
 | `STEAM_API_KEY` | Steam Web API key fallback for CI and unattended runs |
-| `STEAM_ID` | Steam64 ID of the account |
-| `STEAM_VANITY` | Steam vanity name used for review URLs |
+| `STEAM_ID`      | Steam64 ID of the account                             |
+| `STEAM_VANITY`  | Steam vanity name used for review URLs                |
 
 ### Preferred: operating-system keyring
 
@@ -172,9 +188,17 @@ python main.py
 ```
 
 When started outside a virtual environment, the script creates the local
-`venv`, installs the runtime dependencies there, installs the Playwright
-Chromium browser there, and restarts itself inside that environment. This
-keeps the global Python installation free of project dependencies.
+`venv` and installs runtime dependencies if the environment does not exist,
+then restarts itself inside it. This keeps the global Python installation free
+of project dependencies.
+After updating an existing checkout, install new dependencies into its
+existing environment if needed (on Windows):
+
+```powershell
+.\venv\Scripts\python -m pip install .
+```
+
+On macOS/Linux, use `./venv/bin/python -m pip install .` instead.
 
 ### Existing environment
 
@@ -202,6 +226,43 @@ NO_VENV_BOOTSTRAP=1 python main.py
 This option assumes that the current Python environment already contains the
 runtime dependencies.
 
+The dashboard opens automatically after the CSV files are saved. To run
+without a desktop window, pass `--no-gui`:
+
+```powershell
+python main.py --no-gui
+```
+
+The CSV export still completes normally. If Tkinter is unavailable, the
+application reports the dashboard issue after saving the files.
+
+To reopen the dashboard without a new Steam request or export, run:
+
+```powershell
+python main.py --gui-only
+```
+
+The dashboard loads `steam_reviews.csv` and `steam_achievements.csv` from the
+current working directory. Either file is sufficient; missing data is shown as
+empty. If neither exists, run the application normally first. The CSVs are
+not modified, and no Steam credentials are required for this mode. Text is
+displayed as stored, including any spreadsheet-safety prefix; playtime is
+reconstructed from the exported rounded hours.
+
+The review scraper processes all available review pages by default. To limit
+the export, pass `--max-review-pages`, for example
+`python main.py --max-review-pages 50`. When a limit is set, the scraper checks
+the next page and prints and logs a warning if more reviews remain; the export
+then contains only the reviews within the limit.
+Spoiler text is included. Link preview text is included when Steam supplies it
+in the page; otherwise the original link is retained. Unsupported collapsed
+review content stops the export instead of silently saving incomplete text.
+
+Achievement progress uses 5% ranges below the adjustable near-completion
+threshold, which defaults to 90%. The final range is shortened when the
+threshold falls between 5% boundaries; progress at or above the threshold is
+shown as "Nearly complete" until 100%, which is shown as "Completed".
+
 After installing the package into the local project environment, activate the
 environment and start the installed console command.
 
@@ -227,34 +288,32 @@ out of the global Python installation.
 
 ### Install the release wheel
 
-Download the wheel from the
-[latest GitHub Release](https://github.com/ReaperN/steam-profile-insights/releases)
-and install it into a virtual environment:
+Once version 2.0.0 is published, download its wheel from the
+[GitHub Releases](https://github.com/ReaperN/steam-profile-insights/releases)
+page and install it into a virtual environment:
 
 Windows PowerShell:
 
 ```powershell
 py -3.13 -m venv venv
 .\venv\Scripts\Activate.ps1
-python -m pip install .\steam_review_achievement_scraper-1.0.4-py3-none-any.whl
-python -m playwright install chromium
+python -m pip install .\steam_review_achievement_scraper-2.0.0-py3-none-any.whl
 steam-exporter
 ```
+
+For a headless run, use `steam-exporter --no-gui`.
 
 macOS/Linux:
 
 ```bash
 python3.13 -m venv venv
 source ./venv/bin/activate
-python -m pip install ./steam_review_achievement_scraper-1.0.4-py3-none-any.whl
-python -m playwright install chromium
+python -m pip install ./steam_review_achievement_scraper-2.0.0-py3-none-any.whl
 steam-exporter
 ```
 
-The wheel installation installs the Python dependencies. Playwright Chromium
-is installed separately because it is a browser runtime rather than a Python
-package. Configure the required environment variables before starting the
-application.
+The wheel installation installs the Python dependencies. Configure the required
+environment variables before starting the application.
 
 ### Run directly from the project environment
 
@@ -274,8 +333,11 @@ The main workflow is:
 
 1. scrape reviews
 2. load the owned game list
-3. request achievements for games with recorded playtime
-4. write the CSV files
+3. resolve missing review game titles through the Steam Store
+4. request achievements for all owned games, including games with no recorded
+   playtime
+5. write the CSV files
+6. open the dashboard unless `--no-gui` was specified
 
 ## Retry Behavior
 
@@ -289,26 +351,46 @@ Achievement requests allow up to three retries after the initial request.
 - Backoff delays are capped to prevent a single request from blocking
   indefinitely.
 
-Games with zero recorded playtime are skipped for achievement requests.
-Failed achievement requests are logged and represented by empty achievement
-fields in the output.
+Achievement requests are made for every owned game, including games with zero
+recorded playtime. This increases the number of requests; concurrency is bounded
+and transient failures are retried. Failed achievement requests are logged and
+represented by empty achievement fields in the output.
 
 ## Output Files
 
-The script writes these files in the project directory:
+The script writes these files in the current working directory:
 
-| File | Contents |
-| --- | --- |
-| `steam_reviews.csv` | `AppID`, game title, and review text |
+| File                     | Contents                                                              |
+| ------------------------ | --------------------------------------------------------------------- |
+| `steam_reviews.csv`      | `AppID`, game title, and review text                                  |
 | `steam_achievements.csv` | AppID, title, playtime, achievement totals, and completion percentage |
-| `log.txt` | Application log |
+| `log.txt`                | Application log                                                       |
 
-Existing CSV files are overwritten on each successful run. The log uses a
-rotating file handler with up to three backup files.
+Both CSVs are fully written to temporary files before replacing the existing
+outputs. A failure while generating either CSV leaves the previous files
+untouched. The log uses a rotating file handler with up to three backup files.
 
 Review text and game names are untrusted input. Values beginning with `=`, `+`,
 `-`, or `@` are prefixed before export to prevent spreadsheet formula
 execution. Treat the CSV files as data rather than executable content.
+
+## Data Sources and Privacy
+
+The application contacts three Steam services:
+
+- The Steam Web API receives the configured API key and SteamID when the
+  application requests the owned game list and achievement data.
+- Steam Community receives requests for the configured vanity profile's
+  review pages.
+- The Steam Store receives AppIDs for reviews whose game titles are absent from
+  the owned game list. Unavailable titles are logged and left blank in the CSV.
+
+These services also receive the connecting IP address. Review text and game
+data are written to CSV files on the local machine; the application does not
+upload those export files. Steam API responses are validated before use, while
+the review scraper depends on the Steam Community page structure and may need
+updates if that structure changes. The dashboard uses the collected data
+locally and makes no additional Steam requests.
 
 ## Development
 
@@ -356,8 +438,10 @@ The test suite does not access Steam or require a browser. It includes:
 - configuration and secret-masking tests
 - retry behavior tests
 - CSV export and zero-achievement edge-case tests
+- offline CSV loading and dashboard tests
+- source-entry bootstrap and command-line option tests
 - mocked Steam game-list and achievement API tests
-- a mocked Playwright review-extraction test
+- HTTP review parsing and pagination tests with mocked responses
 - contract tests using sanitized Steam response fixtures
 - runtime validation for game and achievement response structures
 
@@ -421,29 +505,32 @@ This project is available under the [MIT License](LICENSE).
 
 ## Project Files
 
-| Path | Purpose |
-| --- | --- |
-| `main.py` | Backward-compatible executable entry point |
-| `src/` | Application modules in the source layout |
-| `src/config.py` | Configuration and secret wrapper |
-| `src/models.py` | Typed game and achievement models |
-| `src/api.py` | Steam API clients, retries, and response validation |
-| `src/reviews.py` | Playwright review scraper |
-| `src/exports.py` | CSV output handling |
-| `src/app.py` | Workflow orchestration |
-| `src/bootstrap.py` | Local virtual-environment bootstrap |
-| `src/logging_utils.py` | Logging and secret masking |
-| `tests/test_main.py` | Unit and isolated integration-style tests |
-| `tests/fixtures/` | Sanitized Steam API response fixtures |
-| `pyproject.toml` | Packaging, dependencies, pytest, Ruff, and Pyright configuration |
-| `.github/workflows/ci.yml` | Automated quality checks |
-| `.github/workflows/release.yml` | Tag-based GitHub Release workflow |
-| `.github/dependabot.yml` | Automated dependency update proposals |
-| `SECURITY.md` | Security vulnerability reporting policy |
-| `CONTRIBUTING.md` | Development setup and contribution workflow |
-| `CODE_OF_CONDUCT.md` | Community participation standards |
-| `THREAT_MODEL.md` | Assets, trust boundaries, mitigations, and residual risks |
-| `.vscode/settings.json` | Selects the project virtual environment in VS Code |
+| Path                            | Purpose                                                          |
+| ------------------------------- | ---------------------------------------------------------------- |
+| `main.py`                       | Backward-compatible executable entry point                       |
+| `src/`                          | Application modules in the source layout                         |
+| `src/config.py`                 | Configuration and secret wrapper                                 |
+| `src/models.py`                 | Typed game and achievement models                                |
+| `src/api.py`                    | Steam API clients, retries, and response validation              |
+| `src/reviews.py`                | Browser-free Steam review scraper                                |
+| `src/exports.py`                | CSV export and offline dashboard data loading                    |
+| `src/dashboard.py`              | Desktop dashboard, filtering, and sorting                        |
+| `src/app.py`                    | Workflow orchestration                                           |
+| `src/bootstrap.py`              | Local virtual-environment bootstrap                              |
+| `src/logging_utils.py`          | Logging and secret masking                                       |
+| `tests/test_main.py`            | Unit and isolated integration-style tests                        |
+| `tests/test_reviews.py`         | Review parsing and pagination tests                              |
+| `tests/test_dashboard.py`       | Dashboard behavior and GUI tests                                 |
+| `tests/fixtures/`               | Sanitized Steam API response fixtures                            |
+| `pyproject.toml`                | Packaging, dependencies, pytest, Ruff, and Pyright configuration |
+| `.github/workflows/ci.yml`      | Automated quality checks                                         |
+| `.github/workflows/release.yml` | Tag-based GitHub Release workflow                                |
+| `.github/dependabot.yml`        | Automated dependency update proposals                            |
+| `SECURITY.md`                   | Security vulnerability reporting policy                          |
+| `CONTRIBUTING.md`               | Development setup and contribution workflow                      |
+| `CODE_OF_CONDUCT.md`            | Community participation standards                                |
+| `THREAT_MODEL.md`               | Assets, trust boundaries, mitigations, and residual risks        |
+| `.vscode/settings.json`         | Selects the project virtual environment in VS Code               |
 
 ## Logging and Secrets
 
