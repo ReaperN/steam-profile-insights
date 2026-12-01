@@ -6,6 +6,53 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - Unreleased
+
+### Breaking changes
+
+- Open the dashboard by default after export. Existing unattended runs must
+  pass `--no-gui` to exit without opening a window.
+
+### Added
+
+- Add a local dashboard for searching reviews and filtering/sorting per-game
+  achievement progress, with an adjustable near-completion threshold.
+- Open the dashboard automatically after export, with a `--no-gui` option for
+  headless runs.
+- Add `--gui-only` to reopen one or both existing CSV exports without a new
+  Steam request.
+
+### Changed
+
+- Style the Tkinter dashboard with a dark appearance and blue accents, without
+  an additional GUI framework.
+- Replace the Playwright review scraper with HTTP and BeautifulSoup, retaining
+  Steam link preview text and including spoiler text.
+- Fetch all review pages by default, with an optional CLI limit and a warning
+  when additional reviews are available.
+- Request achievement data for all owned games, including games with no
+  recorded playtime.
+- Hide dashboard scrollbars whenever their content fits in the visible area.
+- Match the native Windows 11 title bar to the dashboard's dark colors.
+- Match the near-completion controls and table header hover to the dark theme.
+- Classify achievement progress in 5% steps and default the adjustable
+  near-completion threshold to 90%.
+
+### Reliability
+
+- Initialize the local virtual environment before importing runtime
+  dependencies and accept the documented `--no-venv` option.
+- Preserve existing log entries across application runs.
+- Stage both CSV exports before replacing existing output files, preserving
+  prior results when CSV generation fails.
+- Resolve missing review game titles from the Steam Store for the dashboard
+  and CSV export.
+
+### Documentation
+
+- Explain Steam data flows, external service boundaries, and local CSV handling.
+- Document Python helpers and tests, and clarify achievement request limits.
+
 ## [1.0.4] - 2026-11-06
 
 ### Security in 1.0.4
@@ -34,7 +81,7 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [1.0.1] - 2026-11-06
 
-### Changed
+### Changed in 1.0.1
 
 - Flattened the source layout so application modules are located directly
   under `src`.

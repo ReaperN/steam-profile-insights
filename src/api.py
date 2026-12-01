@@ -4,7 +4,7 @@ import datetime
 import email.utils
 import random
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, cast
 
 from requests import Session
@@ -29,9 +29,7 @@ def get_session() -> Session:
 def is_retryable_achievement_error(error: BaseException) -> bool:
     """Return whether an achievement request should be retried."""
     if isinstance(error, req_exceptions.HTTPError):
-        status_code = (
-            error.response.status_code if error.response is not None else None
-        )
+        status_code = error.response.status_code if error.response is not None else None
         return status_code == 429 or (
             status_code is not None and 500 <= status_code < 600
         )
@@ -73,6 +71,7 @@ def wait_for_achievement_retry(retry_state: Any) -> float:
                         return calculate_retry_delay(delay, 60, preserve_delay=True)
                     except (TypeError, ValueError, OverflowError):
                         pass
+    # Invalid or absent Retry-After headers fall back to exponential backoff.
     return calculate_retry_delay(2 ** max(retry_state.attempt_number - 1, 0), 30)
 
 
@@ -196,3 +195,63 @@ def fetch_games() -> list[Game]:
     games = parse_games_response(response.json())
     log(f"Game list loaded: {len(games)} games", source="fetch_games")
     return games
+
+
+@retry(
+    wait=wait_for_achievement_retry,
+    stop=stop_after_attempt(MAX_RETRY_ATTEMPTS + 1),
+    retry=retry_if_exception(is_retryable_achievement_error),
+    reraise=True,
+)
+def _fetch_store_game_name(appid: int) -> str | None:
+    """Fetch a validated Store title, or None when Steam reports no entry."""
+    response = get_session().get(
+        "https://store.steampowered.com/api/appdetails",
+        params={"appids": appid, "filters": "basic"},
+        timeout=10,
+    )
+    response.raise_for_status()
+    payload: object = response.json()
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"Steam Store response for {appid} must be a JSON object")
+    payload = cast(Mapping[str, object], payload)
+    entry: object = payload.get(str(appid))
+    if not isinstance(entry, Mapping):
+        raise ValueError(f"Steam Store response for {appid} has invalid status")
+    entry = cast(Mapping[str, object], entry)
+    if not isinstance(entry.get("success"), bool):
+        raise ValueError(f"Steam Store response for {appid} has invalid status")
+    if not entry["success"]:
+        return None
+    data: object = entry.get("data")
+    if not isinstance(data, Mapping):
+        raise ValueError(f"Steam Store response for {appid} has invalid data")
+    data = cast(Mapping[str, object], data)
+    name: object = data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Steam Store response for {appid} has no valid name")
+    return name.strip()
+
+
+def fetch_review_game_names(appids: Iterable[int]) -> dict[int, str]:
+    """Resolve missing review game titles from the Steam Store."""
+    names: dict[int, str] = {}
+    for appid in sorted(set(appids)):
+        try:
+            name = _fetch_store_game_name(appid)
+        except (req_exceptions.RequestException, ValueError) as error:
+            log(
+                f"Failed to load game title for {appid}: {error}",
+                source="fetch_review_game_names",
+                level="warning",
+            )
+            continue
+        if name is None:
+            log(
+                f"Steam Store has no game title for {appid}.",
+                source="fetch_review_game_names",
+                level="warning",
+            )
+            continue
+        names[appid] = name
+    return names

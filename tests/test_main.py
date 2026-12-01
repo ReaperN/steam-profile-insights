@@ -2,6 +2,9 @@
 
 import csv
 import json
+import subprocess
+import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -13,11 +16,14 @@ from requests import exceptions as req_exceptions
 
 import api
 import app as main
+import bootstrap
 import config as config_module
+import exports as exports_module
 import logging_utils
-import reviews as reviews_module
+from models import Game
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_fixture(name: str) -> object:
@@ -26,113 +32,59 @@ def load_fixture(name: str) -> object:
         return json.load(file)
 
 
-class FakeReviewBlock:
-    """Minimal review block double for the Playwright scraper."""
+def test_source_entry_point_bootstraps_before_importing_dependencies(
+    tmp_path: Path,
+) -> None:
+    """Reach bootstrap with site packages unavailable before importing the app."""
+    script = f"""
+import runpy
+import sys
+import types
 
-    def __init__(self) -> None:
-        self.content = Mock()
-        self.content.inner_text.return_value = "A review"
-
-    def locator(self, selector: str) -> Mock:
-        if selector == "a[href*='/app/']":
-            app_link = Mock()
-            app_link.first.get_attribute.return_value = (
-                "https://store.steampowered.com/app/10/Example/"
-            )
-            return app_link
-        if selector == ".bb_more":
-            more_button = Mock()
-            more_button.count.return_value = 0
-            return more_button
-        if selector == ".content":
-            return self.content
-        raise AssertionError(f"Unexpected selector: {selector}")
-
-
-class FakeReviewBlocks:
-    """Collection double implementing the locator methods used by the scraper."""
-
-    def __init__(self) -> None:
-        self.block = FakeReviewBlock()
-
-    def count(self) -> int:
-        return 1
-
-    def nth(self, index: int) -> FakeReviewBlock:
-        assert index == 0
-        return self.block
+bootstrap = types.ModuleType("bootstrap")
+def stop_at_bootstrap():
+    print("bootstrap reached")
+    raise SystemExit(0)
+bootstrap.bootstrap = stop_at_bootstrap
+sys.modules["bootstrap"] = bootstrap
+runpy.run_path({str(PROJECT_ROOT / "main.py")!r}, run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", script],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "bootstrap reached" in result.stdout
 
 
-class FakeReviewPage:
-    """Page double that validates the scraper's browser interactions."""
+@pytest.mark.parametrize("skip_via_environment", [False, True])
+def test_bootstrap_skip_does_not_claim_isolation(
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    skip_via_environment: bool,
+) -> None:
+    """Skip bootstrapping without claiming an inactive venv is active."""
+    monkeypatch.setattr(bootstrap.sys, "argv", ["main.py"])
+    monkeypatch.delenv("NO_VENV_BOOTSTRAP", raising=False)
+    if skip_via_environment:
+        monkeypatch.setenv("NO_VENV_BOOTSTRAP", "1")
+    else:
+        bootstrap.sys.argv.append("--no-venv")
+    monkeypatch.setattr(bootstrap, "in_venv", lambda: False)
+    restart = Mock()
+    monkeypatch.setattr(bootstrap, "restart_in_venv", restart)
 
-    def __init__(self) -> None:
-        self.blocks = FakeReviewBlocks()
+    bootstrap.bootstrap()
 
-    def goto(self, url: str, timeout: int, wait_until: str) -> None:
-        assert "recommended/?p=1" in url
-        assert timeout == 60000
-        assert wait_until == "domcontentloaded"
-
-    def locator(self, selector: str) -> FakeReviewBlocks:
-        assert selector == ".review_box"
-        return self.blocks
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "mouse":
-            mouse = Mock()
-            mouse.wheel = Mock()
-            return mouse
-        raise AttributeError(name)
-
-    def wait_for_timeout(self, timeout: int) -> None:
-        assert timeout == 500
-
-
-class FakeReviewContext:
-    """Browser context double that records whether it was closed."""
-
-    def __init__(self) -> None:
-        self.page = FakeReviewPage()
-        self.closed = False
-
-    def new_page(self) -> FakeReviewPage:
-        return self.page
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class FakeBrowser:
-    """Browser double exposing a fake isolated context."""
-
-    def __init__(self) -> None:
-        self.context = FakeReviewContext()
-        self.closed = False
-
-    def new_context(self) -> FakeReviewContext:
-        return self.context
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class FakePlaywright:
-    """Playwright context-manager double used by scraper tests."""
-
-    def __init__(self) -> None:
-        self.chromium = Mock()
-        self.browser = FakeBrowser()
-        self.chromium.launch.return_value = self.browser
-
-    def __enter__(self) -> "FakePlaywright":
-        return self
-
-    def __exit__(self, *args: Any) -> None:
-        return None
+    restart.assert_not_called()
+    assert "bootstrap skipped" in capsys.readouterr().out
 
 
 def test_config_validation_reports_missing_values():
+    """Report the first missing required configuration value."""
     config = main.Config(
         API_KEY=main.Secret(None),
         STEAM_ID=None,
@@ -144,7 +96,10 @@ def test_config_validation_reports_missing_values():
 
 
 def test_api_key_prefers_keyring(monkeypatch: MonkeyPatch) -> None:
+    """Prefer a stored keyring value over the environment variable."""
+
     def get_password(service: str, username: str) -> str:
+        """Simulate a keyring containing an API key."""
         return "keyring-secret"
 
     monkeypatch.setattr(
@@ -158,7 +113,10 @@ def test_api_key_prefers_keyring(monkeypatch: MonkeyPatch) -> None:
 
 
 def test_api_key_falls_back_to_environment(monkeypatch: MonkeyPatch) -> None:
+    """Use the environment when the keyring has no API key."""
+
     def get_password(service: str, username: str) -> None:
+        """Simulate a keyring without an API key."""
         return None
 
     monkeypatch.setattr(
@@ -172,15 +130,16 @@ def test_api_key_falls_back_to_environment(monkeypatch: MonkeyPatch) -> None:
 
 
 def test_configure_api_key_stores_in_keyring(monkeypatch: MonkeyPatch) -> None:
+    """Store the prompted API key under the expected keyring identifiers."""
     stored: dict[str, str] = {}
 
     def getpass(prompt: str) -> str:
+        """Supply the prompted API key without interactive input."""
         return "new-secret"
 
     def set_password(service: str, username: str, password: str) -> None:
-        stored.update(
-            {"service": service, "username": username, "password": password}
-        )
+        """Capture the keyring write for verification."""
+        stored.update({"service": service, "username": username, "password": password})
 
     monkeypatch.setattr(config_module.getpass, "getpass", getpass)
     monkeypatch.setattr(
@@ -199,6 +158,7 @@ def test_configure_api_key_stores_in_keyring(monkeypatch: MonkeyPatch) -> None:
 
 
 def test_mask_secrets_redacts_values(monkeypatch: MonkeyPatch) -> None:
+    """Remove configured API keys and SteamIDs from log messages."""
     monkeypatch.setattr(main.config, "API_KEY", main.Secret("secret123"))
     monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
 
@@ -213,6 +173,7 @@ def test_mask_secrets_redacts_values(monkeypatch: MonkeyPatch) -> None:
 def test_mask_secrets_does_not_replace_embedded_values(
     monkeypatch: MonkeyPatch,
 ) -> None:
+    """Do not redact configured values embedded in larger alphanumeric strings."""
     monkeypatch.setattr(main.config, "API_KEY", main.Secret("abc123"))
     monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
 
@@ -224,7 +185,10 @@ def test_mask_secrets_does_not_replace_embedded_values(
 def test_calculate_retry_delay_preserves_retry_after(
     monkeypatch: MonkeyPatch,
 ) -> None:
+    """Honor Retry-After within the cap and clamp negative delays."""
+
     def fixed_uniform(start: float, end: float) -> float:
+        """Return the upper jitter bound for a deterministic assertion."""
         return end
 
     monkeypatch.setattr(
@@ -238,6 +202,7 @@ def test_calculate_retry_delay_preserves_retry_after(
 
 
 def test_non_retryable_achievement_statuses():
+    """Client errors other than rate limiting are not retried."""
     for status_code in (400, 401, 403, 404, 409, 410, 422):
         response = Response()
         response.status_code = status_code
@@ -245,7 +210,36 @@ def test_non_retryable_achievement_statuses():
         assert not main.is_retryable_achievement_error(error)
 
 
+def test_fetch_all_achievements_includes_games_without_playtime(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Request achievements for owned games with and without recorded playtime."""
+    requested_appids: list[int] = []
+
+    def fetch_achievements(appid: int) -> tuple[int, int, int]:
+        """Record the requested game and return fixed achievement totals."""
+        requested_appids.append(appid)
+        return appid, 10, 2
+
+    monkeypatch.setattr(main.config, "MAX_WORKERS", 1)
+    monkeypatch.setattr(main, "fetch_achievements", fetch_achievements)
+
+    result = main.fetch_all_achievements(
+        [
+            {"appid": 10, "name": "Unplayed", "playtime_forever": 0},
+            {"appid": 20, "name": "Played", "playtime_forever": 60},
+        ]
+    )
+
+    assert set(requested_appids) == {10, 20}
+    assert result == {
+        10: main.AchievementResult(total=10, unlocked=2),
+        20: main.AchievementResult(total=10, unlocked=2),
+    }
+
+
 def test_retryable_achievement_status():
+    """Rate limiting and server errors are retried."""
     for status_code in (429, 500, 502, 503, 599):
         response = Response()
         response.status_code = status_code
@@ -254,6 +248,7 @@ def test_retryable_achievement_status():
 
 
 def test_fetch_games_uses_steam_api_response(monkeypatch: MonkeyPatch) -> None:
+    """Validate and return the owned-game records from the API response."""
     session = Mock()
     response = Mock()
     response.json.return_value = load_fixture("owned_games.json")
@@ -269,9 +264,292 @@ def test_fetch_games_uses_steam_api_response(monkeypatch: MonkeyPatch) -> None:
     session.get.assert_called_once()
 
 
+def test_fetch_review_game_names_resolves_and_logs_missing_titles(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Resolve unique app IDs and log titles the Steam Store cannot supply."""
+    session = Mock()
+    response = Mock()
+    missing_response = Mock()
+    response.json.return_value = {
+        "20": {"success": True, "data": {"name": "  Other Game  "}}
+    }
+    missing_response.json.return_value = {"30": {"success": False}}
+    session.get.side_effect = [response, missing_response]
+    log = Mock()
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    monkeypatch.setattr(api, "log", log)
+
+    assert api.fetch_review_game_names([30, 20, 20]) == {20: "Other Game"}
+    assert session.get.call_count == 2
+    session.get.assert_any_call(
+        "https://store.steampowered.com/api/appdetails",
+        params={"appids": 20, "filters": "basic"},
+        timeout=10,
+    )
+    log.assert_called_once()
+    assert "30" in log.call_args.args[0]
+
+
+def test_fetch_review_game_names_logs_request_failures(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Log Store request failures and omit their unresolved game titles."""
+    fetch = Mock(side_effect=req_exceptions.ConnectionError("offline"))
+    log = Mock()
+    monkeypatch.setattr(api, "_fetch_store_game_name", fetch)
+    monkeypatch.setattr(api, "log", log)
+
+    assert api.fetch_review_game_names([20]) == {}
+    log.assert_called_once()
+    assert "20" in log.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "expected_limit"), [([], None), (["--max-review-pages", "7"], 7)]
+)
+def test_main_resolves_only_missing_review_game_names(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    cli_args: list[str],
+    expected_limit: int | None,
+) -> None:
+    """Apply the optional page limit and pass resolved titles to both outputs."""
+    reviews = {10: "Owned", 20: "Missing"}
+    games = [{"appid": 10, "name": "Owned game", "playtime_forever": 0}]
+    resolve = Mock(return_value={20: "Other game"})
+    save = Mock()
+    dashboard = Mock()
+
+    def validate(_config: main.Config) -> None:
+        """Bypass real credential validation for the orchestration test."""
+        pass
+
+    def fetch_achievements(_games: list[Game]) -> dict[int, main.AchievementResult]:
+        """Return empty achievement data without making API requests."""
+        return {}
+
+    monkeypatch.setattr(
+        main,
+        "config",
+        main.Config(API_KEY=main.Secret(None), STEAM_ID=None, STEAM_VANITY=None),
+    )
+    monkeypatch.setattr(main.Config, "validate", validate)
+    log_path = tmp_path / "log.txt"
+    log_path.write_text("previous log entries", encoding="utf-8")
+    monkeypatch.setattr(main.config, "LOGFILE", str(log_path))
+    monkeypatch.setattr(main, "log", Mock())
+    monkeypatch.setattr(main, "extract_reviews", lambda: reviews)
+    monkeypatch.setattr(main, "fetch_games", lambda: games)
+    monkeypatch.setattr(main, "fetch_review_game_names", resolve)
+    monkeypatch.setattr(main, "fetch_all_achievements", fetch_achievements)
+    monkeypatch.setattr(main, "save_outputs", save)
+    monkeypatch.setattr(main, "_open_dashboard", dashboard)
+
+    main.main(cli_args)
+
+    assert main.config.MAX_PAGES == expected_limit
+    assert log_path.read_text(encoding="utf-8") == "previous log entries"
+    resolve.assert_called_once_with({20})
+    save.assert_called_once_with(reviews, games, {}, {20: "Other game"})
+    dashboard.assert_called_once_with(reviews, games, {}, {20: "Other game"})
+
+
+@pytest.mark.parametrize("available", ["both", "reviews", "achievements"])
+def test_gui_only_loads_existing_exports_without_a_full_run(
+    tmp_path: Path, monkeypatch: MonkeyPatch, available: str
+) -> None:
+    """Open one or both CSVs without credentials, network calls, or overwrites."""
+    reviews_path = tmp_path / "reviews.csv"
+    achievements_path = tmp_path / "achievements.csv"
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(reviews_path))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(achievements_path))
+    monkeypatch.setattr(main.config, "MAX_PAGES", None)
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret(None))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", None)
+    games: list[Game] = [
+        {"appid": 10, "name": "Owned", "playtime_forever": 123},
+        {"appid": 30, "name": "Unavailable", "playtime_forever": 0},
+    ]
+    main.save_outputs(
+        {10: "A review", 20: "=formula\nSecond line"},
+        games,
+        {10: main.AchievementResult(10, 4)},
+        {20: "Other game"},
+    )
+    if available == "reviews":
+        achievements_path.unlink()
+    elif available == "achievements":
+        reviews_path.unlink()
+    before = {
+        path: path.read_bytes()
+        for path in (reviews_path, achievements_path)
+        if path.exists()
+    }
+    dashboard = Mock()
+    network = Mock(side_effect=AssertionError("Steam must not be contacted"))
+    monkeypatch.setattr(main, "_open_dashboard", dashboard)
+    monkeypatch.setattr(main, "extract_reviews", network)
+    monkeypatch.setattr(main, "fetch_games", network)
+    monkeypatch.setattr(main, "fetch_review_game_names", network)
+    monkeypatch.setattr(main, "fetch_all_achievements", network)
+
+    main.main(["--gui-only"])
+
+    expected_reviews = (
+        {10: "A review", 20: "'=formula\nSecond line"}
+        if available != "achievements"
+        else {}
+    )
+    expected_names = (
+        {10: "Owned", 20: "Other game"} if available != "achievements" else {}
+    )
+    expected_games = games if available != "reviews" else []
+    expected_achievements = (
+        {10: main.AchievementResult(10, 4), 30: main.AchievementResult(None, None)}
+        if available != "reviews"
+        else {}
+    )
+    dashboard.assert_called_once_with(
+        expected_reviews,
+        expected_games,
+        expected_achievements,
+        expected_names,
+        exports_saved=False,
+    )
+    network.assert_not_called()
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_gui_only_requires_at_least_one_export(
+    tmp_path: Path, monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Explain how to create exports rather than starting a surprise full run."""
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "games.csv"))
+    monkeypatch.setattr(main.config, "MAX_PAGES", None)
+    network = Mock()
+    monkeypatch.setattr(main, "fetch_games", network)
+    with pytest.raises(SystemExit) as error:
+        main.main(["--gui-only"])
+    assert error.value.code == 2
+    assert "Run the application without --gui-only first" in capsys.readouterr().err
+    network.assert_not_called()
+
+
+def test_gui_only_returns_failure_when_dashboard_cannot_open(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Report a failed GUI-only launch with a nonzero exit status."""
+    monkeypatch.setattr(main.config, "MAX_PAGES", None)
+    monkeypatch.setattr(main, "load_outputs", Mock(return_value=({}, [], {}, {})))
+    monkeypatch.setattr(main, "_open_dashboard", Mock(return_value=False))
+    with pytest.raises(SystemExit) as error:
+        main.main(["--gui-only"])
+    assert error.value.code == 1
+
+
+def test_no_venv_option_is_accepted_by_application(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Keep the documented source-entry option compatible with CLI parsing."""
+    monkeypatch.setattr(main.config, "MAX_PAGES", None)
+    monkeypatch.setattr(main, "load_outputs", Mock(return_value=({}, [], {}, {})))
+    dashboard = Mock(return_value=True)
+    monkeypatch.setattr(main, "_open_dashboard", dashboard)
+
+    main.main(["--no-venv", "--gui-only"])
+
+    dashboard.assert_called_once_with({}, [], {}, {}, exports_saved=False)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "AppID,Review\n10,text\n",
+        "AppID,Game Title,Review\n10,Game,text\n10,Other,duplicate\n",
+        "AppID,Game Title,Review\nnot-an-id,Game,text\n",
+        'AppID,Game Title,Review\n10,Game,"unterminated\n',
+    ],
+)
+def test_gui_only_rejects_malformed_exports(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    contents: str,
+) -> None:
+    """Reject malformed CSVs rather than opening incomplete dashboard data."""
+    reviews_path = tmp_path / "reviews.csv"
+    reviews_path.write_text(contents, encoding="utf-8")
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(reviews_path))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "games.csv"))
+    monkeypatch.setattr(main.config, "MAX_PAGES", None)
+    dashboard = Mock()
+    monkeypatch.setattr(main, "_open_dashboard", dashboard)
+    with pytest.raises(SystemExit) as error:
+        main.main(["--gui-only"])
+    assert error.value.code == 2
+    assert "Cannot load CSV exports" in capsys.readouterr().err
+    dashboard.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        "10,Game,NaN,10,5,50",
+        "10,Game,-1,10,5,50",
+        "10,Game,1,wrong,5,50",
+        "10,Game,1,10,-1,50",
+        "0,Game,1,10,5,50",
+    ],
+)
+def test_gui_only_rejects_invalid_achievement_numbers(
+    tmp_path: Path, monkeypatch: MonkeyPatch, values: str
+) -> None:
+    """Reject malformed achievement counts, IDs, and non-finite playtime."""
+    path = tmp_path / "games.csv"
+    path.write_text(
+        ",".join(exports_module.ACHIEVEMENT_FIELDS) + "\n" + values + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(path))
+    monkeypatch.setattr(main.config, "MAX_PAGES", None)
+    with pytest.raises(SystemExit) as error:
+        main.main(["--gui-only"])
+    assert error.value.code == 2
+
+
+def test_gui_only_accepts_large_exported_reviews(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Previously exported reviews may exceed Python's default CSV field limit."""
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "games.csv"))
+    original_limit = csv.field_size_limit()
+    text = "Review text " * 12000
+    main.save_outputs({10: text}, [], {})
+    (tmp_path / "games.csv").unlink()
+    reviews, _, _, _ = exports_module.load_outputs()
+    assert reviews == {10: text}
+    assert csv.field_size_limit() == original_limit
+
+
+@pytest.mark.parametrize(
+    "other", [["--no-gui"], ["--configure-api-key"], ["--max-review-pages", "2"]]
+)
+def test_gui_only_rejects_incompatible_options(other: list[str]) -> None:
+    """Do not silently ignore options that cannot apply to an offline dashboard."""
+    with pytest.raises(SystemExit) as error:
+        main.main(["--gui-only", *other])
+    assert error.value.code == 2
+
+
 def test_fetch_achievements_uses_steam_api_response(
     monkeypatch: MonkeyPatch,
 ) -> None:
+    """Summarize unlocked and total achievements from the API response."""
     session = Mock()
     response = Mock()
     response.json.return_value = load_fixture("player_achievements.json")
@@ -288,12 +566,14 @@ def test_fetch_achievements_uses_steam_api_response(
 
 
 def test_owned_games_fixture_matches_contract() -> None:
+    """Parse the sanitized owned-games fixture into normalized game records."""
     assert main.parse_games_response(load_fixture("owned_games.json")) == [
         {"appid": 10, "name": "Example Game", "playtime_forever": 120}
     ]
 
 
 def test_achievements_fixture_matches_contract() -> None:
+    """Parse achievement records from the sanitized API fixture."""
     assert main.parse_achievements_response(
         load_fixture("player_achievements.json")
     ) == [
@@ -316,27 +596,16 @@ def test_api_parsers_reject_invalid_contracts(
     parser: Any,
     payload: object,
 ) -> None:
+    """Reject API responses whose collections have an invalid type."""
     with pytest.raises(ValueError):
         parser(payload)
-
-
-def test_extract_reviews_uses_browser_context(monkeypatch: MonkeyPatch) -> None:
-    playwright = FakePlaywright()
-    monkeypatch.setattr(reviews_module, "sync_playwright", lambda: playwright)
-    monkeypatch.setattr(main.config, "STEAM_VANITY", "example")
-    monkeypatch.setattr(main.config, "MAX_PAGES", 1)
-
-    reviews = main.extract_reviews_playwright()
-
-    assert reviews == {10: "A review"}
-    assert playwright.browser.context.closed
-    assert playwright.browser.closed
 
 
 def test_save_outputs_writes_reviews_and_achievements(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
+    """Export review text and calculated achievement progress to separate CSVs."""
     monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
     monkeypatch.setattr(
         main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "achievements.csv")
@@ -359,15 +628,70 @@ def test_save_outputs_writes_reviews_and_achievements(
     assert achievements[0]["Completion %"] == "40.0"
 
 
+def test_save_outputs_uses_resolved_review_names(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Use resolved titles for reviews and prefer owned-game titles when present."""
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
+    monkeypatch.setattr(
+        main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "achievements.csv")
+    )
+
+    main.save_outputs(
+        reviews={10: "Owned", 20: "Missing", 30: "Unavailable"},
+        games=[{"appid": 10, "name": "Owned game", "playtime_forever": 0}],
+        achievements_map={},
+        review_game_names={10: "Ignored", 20: "=Other game"},
+    )
+
+    with open(main.config.REVIEWS_FILE, encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [row["Game Title"] for row in rows] == ["Owned game", "'=Other game", ""]
+
+
+def test_save_outputs_preserves_existing_files_if_staging_fails(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Keep both existing exports intact when CSV staging fails."""
+    reviews_path = tmp_path / "reviews.csv"
+    achievements_path = tmp_path / "achievements.csv"
+    reviews_path.write_text("existing reviews", encoding="utf-8")
+    achievements_path.write_text("existing achievements", encoding="utf-8")
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(reviews_path))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(achievements_path))
+
+    class FailingWriter(csv.DictWriter[Any]):
+        """Simulate a CSV writer that fails while writing rows."""
+
+        def writerows(self, rowdicts: Iterable[Mapping[str, Any]]) -> None:
+            """Raise the simulated staging failure."""
+            raise OSError("simulated CSV write failure")
+
+    monkeypatch.setattr(exports_module.csv, "DictWriter", FailingWriter)
+
+    with pytest.raises(OSError, match="simulated CSV write failure"):
+        main.save_outputs(
+            reviews={10: "A review"},
+            games=[{"appid": 10, "name": "Example", "playtime_forever": 120}],
+            achievements_map={},
+        )
+
+    assert reviews_path.read_text(encoding="utf-8") == "existing reviews"
+    assert achievements_path.read_text(encoding="utf-8") == "existing achievements"
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
 @pytest.mark.parametrize(
     "review",
-    ["=HYPERLINK(\"https://example.com\")", "+SUM(1,1)", "-1+1", "@cmd"],
+    ['=HYPERLINK("https://example.com")', "+SUM(1,1)", "-1+1", "@cmd"],
 )
 def test_save_outputs_neutralizes_spreadsheet_formulas(
     review: str,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
+    """Escape formula-leading review and game text in exported CSVs."""
     monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
     monkeypatch.setattr(
         main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "achievements.csv")
@@ -392,6 +716,7 @@ def test_save_outputs_handles_zero_achievements(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
+    """Represent a game with zero achievements as zero percent complete."""
     monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
     monkeypatch.setattr(
         main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "achievements.csv")

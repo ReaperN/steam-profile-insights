@@ -10,7 +10,13 @@ PYTHON_BIN = (
     if os.name == "nt"
     else os.path.join(VENV_DIR, "bin", "python")
 )
-REQUIRED_PACKAGES = ["keyring", "requests", "tenacity", "tqdm", "playwright"]
+REQUIRED_PACKAGES = [
+    "beautifulsoup4",
+    "keyring",
+    "requests",
+    "tenacity",
+    "tqdm",
+]
 
 
 def create_venv() -> None:
@@ -20,11 +26,10 @@ def create_venv() -> None:
 
 
 def install_packages() -> None:
-    """Install runtime dependencies and the Chromium browser."""
+    """Install runtime dependencies."""
     print("Installing required packages...")
     subprocess.check_call([PYTHON_BIN, "-m", "pip", "install", "--upgrade", "pip"])
     subprocess.check_call([PYTHON_BIN, "-m", "pip", "install"] + REQUIRED_PACKAGES)
-    subprocess.check_call([PYTHON_BIN, "-m", "playwright", "install", "chromium"])
 
 
 def restart_in_venv() -> None:
@@ -46,4 +51,7 @@ def bootstrap() -> None:
             create_venv()
             install_packages()
         restart_in_venv()
-    print("Virtual environment active - script is running in isolation.")
+    if in_venv():
+        print("Virtual environment active - script is running in isolation.")
+    else:
+        print("Virtual-environment bootstrap skipped.")

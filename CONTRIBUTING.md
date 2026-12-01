@@ -21,12 +21,6 @@ python3.13 -m venv venv
 ./venv/bin/python -m pip install -e ".[dev]"
 ```
 
-Playwright Chromium is required for the review scraper:
-
-```text
-python -m playwright install chromium
-```
-
 ## Quality Checks
 
 Run the same checks locally that are required by CI:

@@ -7,8 +7,14 @@ SRC_DIR = Path(__file__).parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from app import main  # noqa: E402
 from bootstrap import bootstrap  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Load and run the application after its dependencies are available."""
+    from app import main as app_main
+
+    app_main(argv)
 
 
 def run() -> None:
