@@ -1,8 +1,5 @@
 # Steam Profile Insights
 
-This README describes the upcoming, unreleased 2.0.0 version. The latest
-published release may not yet include all features documented here.
-
 [![CI](https://github.com/ReaperN/steam-profile-insights/actions/workflows/ci.yml/badge.svg)](https://github.com/ReaperN/steam-profile-insights/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.13%2B-blue.svg)](https://www.python.org/)
 [![Pyright](<https://img.shields.io/badge/type%20checking-Pyright%20strict-4B32C3.svg>)](https://microsoft.github.io/pyright/)
@@ -59,7 +56,7 @@ automatically when run outside one.
 
 ## Requirements
 
-- Python 3.13
+- Python 3.13 or newer (CI tests Python 3.13)
 - A Steam Web API key
 - A Steam64 ID
 - A Steam vanity name
@@ -122,9 +119,9 @@ setx STEAM_VANITY "YourVanityName"
 python main.py
 ```
 
-Open a new terminal after using `setx`. If the keyring is unavailable, the
-application falls back to `STEAM_API_KEY`; this fallback is intended for CI,
-servers, and other unattended environments.
+Open a new terminal after using `setx`. If the keyring is unavailable or has no
+stored key, the application falls back to `STEAM_API_KEY`; this fallback is
+intended for CI, servers, and other unattended environments.
 
 ### Alternative: environment variables
 
@@ -288,7 +285,7 @@ out of the global Python installation.
 
 ### Install the release wheel
 
-Once version 2.0.0 is published, download its wheel from the
+Download the version 2.0.0 wheel from the
 [GitHub Releases](https://github.com/ReaperN/steam-profile-insights/releases)
 page and install it into a virtual environment:
 
@@ -312,8 +309,9 @@ python -m pip install ./steam_review_achievement_scraper-2.0.0-py3-none-any.whl
 steam-exporter
 ```
 
-The wheel installation installs the Python dependencies. Configure the required
-environment variables before starting the application.
+The wheel installation installs the Python dependencies. Configure the Steam
+profile environment variables and an API key in the keyring or environment
+before running an export.
 
 ### Run directly from the project environment
 
@@ -345,7 +343,7 @@ Achievement requests allow up to three retries after the initial request.
 
 - HTTP 401, 400, 403, 404, 409, 410, and 422 are not retried because they
   indicate invalid, unauthorized, or otherwise non-transient requests.
-- HTTP 429 honors the `Retry-After` header when available.
+- HTTP 429 uses the `Retry-After` header when available, capped at 60 seconds.
 - HTTP 5xx responses, timeouts, and other transient transport or validation
   failures use exponential backoff with full jitter.
 - Backoff delays are capped to prevent a single request from blocking
@@ -462,13 +460,13 @@ Security is treated as an engineering concern throughout the project:
 
 - threat modeling documents assets, trust boundaries, mitigations, and
   residual risks
-- API keys are redacted from logs and can be stored in the operating-system
-  keyring for local use
+- configured API keys are masked in logged messages and can be stored in the
+  operating-system keyring for local use
 - external Steam responses are validated before processing
 - user-controlled CSV text is sanitized against spreadsheet formula injection
 - retry behavior distinguishes transient failures from permanent HTTP errors
-- CI and release publishing use separate workflows with least-privilege
-  permissions
+- CI and release publishing use separate workflows; release publishing
+  explicitly requests `contents: write` permission
 - release assets include SHA-256 checksums for integrity verification
 - Dependabot, `SECURITY.md`, and the documented reporting process support
   ongoing maintenance and responsible disclosure
@@ -485,7 +483,7 @@ git tag -a v1.0.0 -m "Release v1.0.0"
 git push origin v1.0.0
 ```
 
-The release workflow builds a Python 3.13 wheel and attaches it to a GitHub
+The release workflow builds a wheel using Python 3.13 and attaches it to a GitHub
 Release. It does not publish to PyPI.
 
 Dependabot checks Python and GitHub Actions dependencies weekly. Dependency
@@ -534,8 +532,8 @@ This project is available under the [MIT License](LICENSE).
 
 ## Logging and Secrets
 
-API keys and SteamIDs are never written to logs in clear text. The logging
-wrapper also redacts `key=` query parameter values.
+The logging wrapper masks configured API keys and SteamIDs and redacts `key=`
+query parameter values in logged messages.
 
 Do not commit API keys, generated CSV files, logs, or the local virtual
 environment. These generated or sensitive files are excluded by `.gitignore`.
