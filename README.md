@@ -210,7 +210,7 @@ Windows PowerShell:
 ```powershell
 .\venv\Scripts\python.exe -m pip install -e .
 .\venv\Scripts\Activate.ps1
-python -m app
+steam-exporter
 ```
 
 macOS/Linux:
@@ -218,12 +218,12 @@ macOS/Linux:
 ```bash
 ./venv/bin/python -m pip install -e .
 source ./venv/bin/activate
-python -m app
+steam-exporter
 ```
 
-The module command does not create a virtual environment itself. Using the
-project `venv` keeps the package and its dependencies out of the global Python
-installation.
+The installed console command does not create a virtual environment itself.
+Using the project `venv` keeps the package, its dependencies, and the command
+out of the global Python installation.
 
 ### Install the release wheel
 
@@ -238,7 +238,7 @@ py -3.13 -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install .\steam_review_achievement_scraper-1.0.4-py3-none-any.whl
 python -m playwright install chromium
-python -m app
+steam-exporter
 ```
 
 macOS/Linux:
@@ -248,7 +248,7 @@ python3.13 -m venv venv
 source ./venv/bin/activate
 python -m pip install ./steam_review_achievement_scraper-1.0.4-py3-none-any.whl
 python -m playwright install chromium
-python -m app
+steam-exporter
 ```
 
 The wheel installation installs the Python dependencies. Playwright Chromium
