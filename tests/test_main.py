@@ -60,6 +60,34 @@ runpy.run_path({str(PROJECT_ROOT / "main.py")!r}, run_name="__main__")
     assert "bootstrap reached" in result.stdout
 
 
+def test_install_packages_uses_project_dependencies(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Install declared project dependencies instead of a separate package list."""
+    calls: list[list[str]] = []
+
+    def record_call(command: list[str]) -> int:
+        calls.append(command)
+        return 0
+
+    monkeypatch.setattr(bootstrap, "PYTHON_BIN", "venv-python")
+    monkeypatch.setattr(
+        bootstrap.subprocess,
+        "check_call",
+        record_call,
+    )
+
+    bootstrap.install_packages()
+
+    assert calls[-1] == [
+        "venv-python",
+        "-m",
+        "pip",
+        "install",
+        str(PROJECT_ROOT),
+    ]
+
+
 @pytest.mark.parametrize("skip_via_environment", [False, True])
 def test_bootstrap_skip_does_not_claim_isolation(
     monkeypatch: MonkeyPatch,

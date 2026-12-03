@@ -3,20 +3,15 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 VENV_DIR = "venv"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PYTHON_BIN = (
     os.path.join(VENV_DIR, "Scripts", "python.exe")
     if os.name == "nt"
     else os.path.join(VENV_DIR, "bin", "python")
 )
-REQUIRED_PACKAGES = [
-    "beautifulsoup4",
-    "keyring",
-    "requests",
-    "tenacity",
-    "tqdm",
-]
 
 
 def create_venv() -> None:
@@ -26,10 +21,12 @@ def create_venv() -> None:
 
 
 def install_packages() -> None:
-    """Install runtime dependencies."""
+    """Install the project and its runtime dependencies."""
     print("Installing required packages...")
     subprocess.check_call([PYTHON_BIN, "-m", "pip", "install", "--upgrade", "pip"])
-    subprocess.check_call([PYTHON_BIN, "-m", "pip", "install"] + REQUIRED_PACKAGES)
+    subprocess.check_call(
+        [PYTHON_BIN, "-m", "pip", "install", str(PROJECT_ROOT)]
+    )
 
 
 def restart_in_venv() -> None:
