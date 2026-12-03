@@ -6,6 +6,13 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] - 2026-12-03
+
+### Fixed
+
+- Load bootstrap runtime dependencies from `pyproject.toml` instead of
+  maintaining a duplicate package list.
+
 ## [2.0.0] - 2026-12-01
 
 ### Breaking changes
@@ -102,6 +109,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Dependabot configuration for Python and GitHub Actions dependencies.
 - Threat model and MIT licensing.
 
+[2.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v2.0.1
 [1.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.0
 [1.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.1
 [1.0.2]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.2
