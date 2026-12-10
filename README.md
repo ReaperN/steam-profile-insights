@@ -348,6 +348,8 @@ Achievement requests allow up to three retries after the initial request.
 
 - HTTP 401, 400, 403, 404, 409, 410, and 422 are not retried because they
   indicate invalid, unauthorized, or otherwise non-transient requests.
+- For individual games, HTTP 403 may be caused by privacy settings, but the
+  status alone does not confirm the cause. Achievement fields remain empty.
 - HTTP 429 uses the `Retry-After` header when available, capped at 60 seconds.
 - HTTP 5xx responses, timeouts, and other transient transport or validation
   failures use exponential backoff with full jitter.
