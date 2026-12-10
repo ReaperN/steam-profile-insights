@@ -6,6 +6,13 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [3.0.1] - 2026-12-10
+
+### Fixed in 3.0.1
+
+- Update license metadata and the minimum Setuptools version to avoid the
+  deprecated license table format when building packages.
+
 ## [3.0.0] - 2026-12-10
 
 ### Breaking changes in 3.0.0
@@ -127,6 +134,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Dependabot configuration for Python and GitHub Actions dependencies.
 - Threat model and MIT licensing.
 
+[3.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.1
 [3.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.0
 [2.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v2.0.1
 [2.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v2.0.0

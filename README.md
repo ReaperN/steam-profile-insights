@@ -290,7 +290,7 @@ out of the global Python installation.
 
 ### Install the release wheel
 
-Download the version 3.0.0 wheel from the
+Download the version 3.0.1 wheel from the
 [GitHub Releases](https://github.com/ReaperN/steam-profile-insights/releases)
 page and install it into a virtual environment:
 
@@ -299,7 +299,7 @@ Windows PowerShell:
 ```powershell
 py -3.13 -m venv venv
 .\venv\Scripts\Activate.ps1
-python -m pip install .\steam_review_achievement_scraper-3.0.0-py3-none-any.whl
+python -m pip install .\steam_review_achievement_scraper-3.0.1-py3-none-any.whl
 steam-exporter
 ```
 
@@ -310,7 +310,7 @@ macOS/Linux:
 ```bash
 python3.13 -m venv venv
 source ./venv/bin/activate
-python -m pip install ./steam_review_achievement_scraper-3.0.0-py3-none-any.whl
+python -m pip install ./steam_review_achievement_scraper-3.0.1-py3-none-any.whl
 steam-exporter
 ```
 
