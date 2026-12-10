@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from requests import exceptions as req_exceptions
 from tqdm import tqdm
 
 from api import (
@@ -28,7 +29,7 @@ from config import (
 from exports import load_outputs, save_outputs
 from logging_utils import log
 from models import AchievementResult, Game
-from reviews import extract_reviews, extract_reviews_playwright
+from reviews import extract_reviews
 
 __all__ = [
     "AchievementResult",
@@ -39,7 +40,6 @@ __all__ = [
     "config",
     "configure_api_key",
     "extract_reviews",
-    "extract_reviews_playwright",
     "fetch_achievements",
     "fetch_games",
     "is_retryable_achievement_error",
@@ -156,10 +156,20 @@ def main(argv: list[str] | None = None) -> None:
         config.validate()
         log("=== Start ===")
         print("Loading public Steam reviews...")
-        reviews = extract_reviews()
+        try:
+            reviews = extract_reviews()
+        except req_exceptions.RequestException as error:
+            log(f"Failed to load reviews: {error}", source="main", level="error")
+            print("Failed to load reviews; see the log for details.", file=sys.stderr)
+            raise SystemExit(1) from None
         print(f"Reviews found: {len(reviews)}")
         print("Loading Steam game list...")
-        games = fetch_games()
+        try:
+            games = fetch_games()
+        except (req_exceptions.RequestException, ValueError) as error:
+            log(f"Failed to load games: {error}", source="main", level="error")
+            print("Failed to load games; see the log for details.", file=sys.stderr)
+            raise SystemExit(1) from None
         missing_review_appids = reviews.keys() - {game["appid"] for game in games}
         review_game_names = fetch_review_game_names(missing_review_appids)
         if len(review_game_names) < len(missing_review_appids):
@@ -169,7 +179,16 @@ def main(argv: list[str] | None = None) -> None:
         achievements_map = fetch_all_achievements(games)
         print(f"Achievement loading time: {round(time.time() - ach_start, 2)} seconds")
         print("Saving CSV files...")
-        save_outputs(reviews, games, achievements_map, review_game_names)
+        try:
+            save_outputs(reviews, games, achievements_map, review_game_names)
+        except (OSError, UnicodeError, csv.Error) as error:
+            log(f"Failed to save CSV exports: {error}", source="main", level="error")
+            print(
+                "Failed to save CSV exports; the files may be from different runs. "
+                "See the log for details.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from None
         print("DONE!")
         print(config.REVIEWS_FILE)
         print(config.ACHIEVEMENTS_FILE)

@@ -189,6 +189,7 @@ def test_mask_secrets_redacts_values(monkeypatch: MonkeyPatch) -> None:
     """Remove configured API keys and SteamIDs from log messages."""
     monkeypatch.setattr(main.config, "API_KEY", main.Secret("secret123"))
     monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
+    monkeypatch.setattr(main.config, "STEAM_VANITY", None)
 
     text = "key=secret123 steamid=76561198000000000"
     result = logging_utils.mask_secrets(text)
@@ -204,10 +205,296 @@ def test_mask_secrets_does_not_replace_embedded_values(
     """Do not redact configured values embedded in larger alphanumeric strings."""
     monkeypatch.setattr(main.config, "API_KEY", main.Secret("abc123"))
     monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
+    monkeypatch.setattr(main.config, "STEAM_VANITY", None)
 
     result = logging_utils.mask_secrets("fooabc123bar 176561198000000000")
 
     assert result == "fooabc123bar 176561198000000000"
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    ["profile name/ä", "profile%20name%2F%C3%A4", "profile%20name%2f%c3%a4"],
+)
+def test_mask_secrets_redacts_vanity_in_urls(
+    monkeypatch: MonkeyPatch, identifier: str
+) -> None:
+    """Redact both raw and URL-encoded vanity names."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret(None))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "profile name/ä")
+
+    result = logging_utils.mask_secrets(
+        f"https://steamcommunity.com/id/{identifier}/recommended/"
+    )
+
+    assert result == "https://steamcommunity.com/id/<REDACTED_VANITY>/recommended/"
+
+
+@pytest.mark.parametrize("vanity", ["Player_Name-123", "player_name-123"])
+def test_mask_secrets_redacts_vanity_url_before_overlapping_secrets(
+    monkeypatch: MonkeyPatch, vanity: str
+) -> None:
+    """Redact a complete profile path even when another secret overlaps it."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret("123"))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "Player_Name-123")
+
+    result = logging_utils.mask_secrets(
+        f"https://steamcommunity.com/id/{vanity}/recommended/"
+    )
+
+    assert result == "https://steamcommunity.com/id/<REDACTED>/recommended/"
+
+
+def test_mask_secrets_redacts_overlapping_values_outside_urls(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Redact all of both values even when they overlap in either direction."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret("key-1234"))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "1234-profile")
+
+    assert logging_utils.mask_secrets("key-1234-profile") == "<REDACTED>"
+
+
+def test_mask_secrets_redacts_profile_url_without_configured_vanity(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Redact Steam profile paths even when the configured vanity is unavailable."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret(None))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", None)
+
+    assert (
+        logging_utils.mask_secrets(
+            "https://steamcommunity.com/id/Other_Name-5/recommended/?p=2"
+        )
+        == "https://steamcommunity.com/id/<REDACTED_VANITY>/recommended/?p=2"
+    )
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "https://www.steamcommunity.com",
+        "https://beta.steamcommunity.com",
+        "//steamcommunity.com",
+        "https://steamcommunity.com:443",
+    ],
+)
+def test_mask_secrets_redacts_profile_urls_on_steam_subdomains(
+    monkeypatch: MonkeyPatch, host: str
+) -> None:
+    """Redact Steam URLs with subdomains, ports, or no explicit scheme."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret(None))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", None)
+
+    assert (
+        logging_utils.mask_secrets(f"{host}/id/Other_Name/recommended/")
+        == f"{host}/id/<REDACTED_VANITY>/recommended/"
+    )
+
+
+@pytest.mark.parametrize("vanity", ["Someone_Else", "Other%20Name", "a" * 40])
+def test_mask_secrets_redacts_relative_profile_paths(
+    monkeypatch: MonkeyPatch, vanity: str
+) -> None:
+    """Redact relative request paths even when the vanity is not configured."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret(None))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "My_Profile")
+    error = req_exceptions.ConnectionError(
+        f"Max retries exceeded with url: /id/{vanity}/recommended/?p=1"
+    )
+
+    assert logging_utils.mask_secrets(error) == (
+        "Max retries exceeded with url: /id/<REDACTED_VANITY>/recommended/?p=1"
+    )
+
+
+@pytest.mark.parametrize("host", ["example.com", "evilsteamcommunity.com"])
+def test_mask_secrets_keeps_non_steam_absolute_id_urls(
+    monkeypatch: MonkeyPatch, host: str
+) -> None:
+    """Do not treat an unrelated absolute URL as a Steam profile path."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret(None))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", None)
+    url = f"https://{host}/id/Other_Name/recommended/"
+
+    assert logging_utils.mask_secrets(url) == url
+
+
+def test_mask_secrets_redacts_vanity_case_insensitively(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Redact a configured vanity regardless of letter case."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret(None))
+    monkeypatch.setattr(main.config, "STEAM_ID", None)
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "Player_Name-123")
+
+    assert logging_utils.mask_secrets("player_name-123") == "<REDACTED_VANITY>"
+
+
+@pytest.mark.parametrize(
+    "error_type", [req_exceptions.HTTPError, req_exceptions.Timeout]
+)
+def test_main_handles_review_request_errors_without_exposing_identifiers(
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error_type: type[req_exceptions.RequestException],
+) -> None:
+    """Stop review request failures without exposing identifiers or continuing."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret("test-key"))
+    monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "profile name")
+    logger = Mock()
+    monkeypatch.setattr(logging_utils, "logger", logger)
+    error = error_type(
+        "request failed: https://steamcommunity.com/id/profile%20name/recommended/"
+        "?key=test-key&steamid=76561198000000000"
+    )
+    monkeypatch.setattr(main, "extract_reviews", Mock(side_effect=error))
+    fetch_games = Mock()
+    monkeypatch.setattr(main, "fetch_games", fetch_games)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main.main(["--no-gui"])
+
+    assert exc_info.value.code == 1
+    assert exc_info.value.__suppress_context__
+    output = capsys.readouterr()
+    assert "Failed to load reviews" in output.err
+    assert "profile" not in output.out + output.err
+    logged = logger.error.call_args.args[0]
+    assert "profile%20name" not in logged
+    assert "test-key" not in logged
+    assert "76561198000000000" not in logged
+    assert "<REDACTED_VANITY>" in logged
+    fetch_games.assert_not_called()
+
+
+def test_main_masks_relative_profile_path_in_review_request_error(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Redact a different profile in a relative URL before logging an error."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret("test-key"))
+    monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "My_Profile")
+    logger = Mock()
+    monkeypatch.setattr(logging_utils, "logger", logger)
+    error = req_exceptions.ConnectionError(
+        "Max retries exceeded with url: /id/Someone_Else/recommended/?p=1"
+    )
+    monkeypatch.setattr(main, "extract_reviews", Mock(side_effect=error))
+
+    with pytest.raises(SystemExit) as exc_info:
+        main.main(["--no-gui"])
+
+    assert exc_info.value.code == 1
+    logged = logger.error.call_args.args[0]
+    assert "/id/<REDACTED_VANITY>/recommended/" in logged
+    assert "Someone_Else" not in logged
+
+
+@pytest.mark.parametrize("status_code", [200, 502])
+def test_main_handles_owned_game_failures_without_exposing_credentials(
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status_code: int,
+) -> None:
+    """Stop failed or invalid game responses without exposing request credentials."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret("test-key"))
+    monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "test-profile")
+    logger = Mock()
+    monkeypatch.setattr(logging_utils, "logger", logger)
+    monkeypatch.setattr(main, "extract_reviews", Mock(return_value={}))
+    save = Mock()
+    monkeypatch.setattr(main, "save_outputs", save)
+
+    response = Response()
+    response.status_code = status_code
+    response.url = (
+        "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/"
+        "?key=test-key&steamid=76561198000000000"
+    )
+    monkeypatch.setattr(response, "json", lambda: {"response": {"games": "invalid"}})
+    session = Mock()
+    session.get.return_value = response
+    monkeypatch.setattr(api, "get_session", lambda: session)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main.main(["--no-gui"])
+
+    assert exc_info.value.code == 1
+    assert exc_info.value.__suppress_context__
+    output = capsys.readouterr()
+    assert "Failed to load games" in output.err
+    logged = logger.error.call_args.args[0]
+    for text in (output.out, output.err, logged):
+        assert "test-key" not in text
+        assert "76561198000000000" not in text
+    assert "502" in logged if status_code == 502 else "response.games" in logged
+    save.assert_not_called()
+
+
+@pytest.mark.parametrize("failure_at", [1, 2])
+def test_main_reports_csv_replacement_failure(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure_at: int,
+) -> None:
+    """Report replacement failures and warn when exports may be inconsistent."""
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret("test-key"))
+    monkeypatch.setattr(main.config, "STEAM_ID", "76561198000000000")
+    monkeypatch.setattr(main.config, "STEAM_VANITY", "test-profile")
+    reviews_path = tmp_path / "reviews.csv"
+    achievements_path = tmp_path / "achievements.csv"
+    reviews_path.write_text("old reviews", encoding="utf-8")
+    achievements_path.write_text("old achievements", encoding="utf-8")
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(reviews_path))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(achievements_path))
+    logger = Mock()
+    monkeypatch.setattr(logging_utils, "logger", logger)
+    monkeypatch.setattr(main, "extract_reviews", Mock(return_value={}))
+    monkeypatch.setattr(main, "fetch_games", Mock(return_value=[]))
+    monkeypatch.setattr(main, "fetch_review_game_names", Mock(return_value={}))
+    monkeypatch.setattr(main, "fetch_all_achievements", Mock(return_value={}))
+    dashboard = Mock()
+    monkeypatch.setattr(main, "_open_dashboard", dashboard)
+    original_replace = exports_module.os.replace
+    calls = 0
+
+    def replace(src: str | Path, dst: str | Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == failure_at:
+            raise OSError("test-key 76561198000000000: simulated failure")
+        original_replace(src, dst)
+
+    monkeypatch.setattr(exports_module.os, "replace", replace)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main.main([])
+
+    assert exc_info.value.code == 1
+    assert exc_info.value.__suppress_context__
+    output = capsys.readouterr()
+    assert "files may be from different runs" in output.err
+    assert "DONE!" not in output.out
+    for text in (output.out, output.err, logger.error.call_args.args[0]):
+        assert "test-key" not in text
+        assert "76561198000000000" not in text
+    assert (reviews_path.read_text(encoding="utf-8") == "old reviews") == (
+        failure_at == 1
+    )
+    assert achievements_path.read_text(encoding="utf-8") == "old achievements"
+    assert list(tmp_path.glob("*.tmp")) == []
+    dashboard.assert_not_called()
 
 
 def test_calculate_retry_delay_preserves_retry_after(
@@ -590,6 +877,296 @@ def test_fetch_achievements_uses_steam_api_response(
 
     assert result == (10, 2, 1)
     response.raise_for_status.assert_called_once_with()
+    session.get.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "playerstats", "schema_game"),
+    [
+        (
+            200,
+            {"success": True},
+            {
+                "gameName": "Example",
+                "gameVersion": "1",
+                "availableGameStats": {"stats": [{"name": "example"}]},
+            },
+        ),
+        (
+            400,
+            {"success": False, "error": "Requested app has no stats"},
+            {},
+        ),
+        (
+            200,
+            {"success": True},
+            {"availableGameStats": {"achievements": []}},
+        ),
+        (
+            200,
+            {"success": True},
+            {"gameName": "", "gameVersion": "1", "availableGameStats": {}},
+        ),
+        (
+            200,
+            {"success": True},
+            {
+                "gameName": "",
+                "gameVersion": "1",
+                "availableGameStats": {"stats": [{"name": "example"}]},
+            },
+        ),
+    ],
+)
+def test_fetch_achievements_confirms_no_achievements_with_schema(
+    monkeypatch: MonkeyPatch,
+    status_code: int,
+    playerstats: dict[str, object],
+    schema_game: dict[str, object],
+) -> None:
+    """Return zero only when an observed response is corroborated by the schema."""
+    player_response = Mock(status_code=status_code)
+    player_response.json.return_value = {"playerstats": playerstats}
+    schema_response = Mock(status_code=200)
+    schema_response.json.return_value = {"game": schema_game}
+    session = Mock()
+    session.get.side_effect = [player_response, schema_response]
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    monkeypatch.setattr(main.config, "API_KEY", main.Secret("test-key"))
+    monkeypatch.setattr(main.config, "STEAM_ID", "test-steamid")
+
+    assert main.fetch_achievements(10) == (10, 0, 0)
+    assert session.get.call_count == 2
+    schema_request = session.get.call_args_list[1]
+    assert schema_request.args[0].endswith("/GetSchemaForGame/v2/")
+    assert schema_request.kwargs["params"] == {"key": "test-key", "appid": 10}
+
+
+@pytest.mark.parametrize(
+    "schema_game",
+    [
+        {"availableGameStats": {"achievements": [{"name": "FIRST"}]}},
+        {},
+        {"gameVersion": "1", "availableGameStats": {}},
+        {
+            "gameName": "Example",
+            "gameVersion": "1",
+            "availableGameStats": {"stats": []},
+        },
+        {
+            "gameName": "Example",
+            "gameVersion": "1",
+            "availableGameStats": {"stats": [{"unexpected": "value"}]},
+        },
+    ],
+)
+def test_fetch_achievements_keeps_unconfirmed_schema_unavailable(
+    monkeypatch: MonkeyPatch, schema_game: dict[str, object]
+) -> None:
+    """Do not label existing achievements or inconclusive schema data as zero."""
+    player_response = Mock(status_code=200)
+    player_response.json.return_value = {"playerstats": {"success": True}}
+    schema_response = Mock(status_code=200)
+    schema_response.json.return_value = {"game": schema_game}
+    session = Mock()
+    session.get.side_effect = [player_response, schema_response]
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    logger = Mock()
+    monkeypatch.setattr(api, "log", logger)
+
+    assert main.fetch_achievements(10) == (10, None, None)
+    logger.assert_called_once()
+
+
+def test_fetch_achievements_keeps_schema_errors_unavailable(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Do not convert a failed schema request into zero achievements."""
+    player_response = Mock(status_code=200)
+    player_response.json.return_value = {"playerstats": {"success": True}}
+    schema_response = Mock(status_code=403)
+    failure_response = Response()
+    failure_response.status_code = 403
+    schema_response.raise_for_status.side_effect = req_exceptions.HTTPError(
+        response=failure_response
+    )
+    session = Mock()
+    session.get.side_effect = [player_response, schema_response]
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    logger = Mock()
+    monkeypatch.setattr(api, "log", logger)
+
+    assert main.fetch_achievements(10) == (10, None, None)
+    assert session.get.call_count == 2
+    logger.assert_called_once()
+
+
+def test_fetch_achievements_rejects_unexpected_no_stats_schema(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Do not treat an unrecognized schema as the observed empty-game response."""
+    player_response = Mock(status_code=400)
+    player_response.json.return_value = {
+        "playerstats": {"success": False, "error": "Requested app has no stats"}
+    }
+    schema_response = Mock(status_code=200)
+    schema_response.json.return_value = {"game": {"unexpected": "value"}}
+    session = Mock()
+    session.get.side_effect = [player_response, schema_response]
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    logger = Mock()
+    monkeypatch.setattr(api, "log", logger)
+
+    assert main.fetch_achievements(10) == (10, None, None)
+    logger.assert_called_once()
+
+
+def test_fetch_achievements_retries_invalid_schema_without_reporting_zero(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Keep an error-bearing schema unavailable, even when it contains stats."""
+    player_response = Mock(status_code=200)
+    player_response.json.return_value = {"playerstats": {"success": True}}
+    schema_response = Mock(status_code=200)
+    schema_response.json.return_value = {
+        "game": {
+            "gameName": "Example",
+            "gameVersion": "1",
+            "availableGameStats": {"stats": [{"name": "example"}], "error": "failed"},
+        }
+    }
+    session = Mock()
+    session.get.side_effect = [player_response, *([schema_response] * 4)]
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    logger = Mock()
+    monkeypatch.setattr(api, "log", logger)
+
+    def skip_wait(_seconds: float) -> None:
+        pass
+
+    monkeypatch.setattr("tenacity.nap.time.sleep", skip_wait)
+
+    assert main.fetch_achievements(10) == (10, None, None)
+    assert session.get.call_count == 5
+    logger.assert_called_once()
+
+
+def test_confirmed_achievement_counts_reach_csv(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Export confirmed empty schemas as zero and leave inconclusive data empty."""
+    monkeypatch.setattr(main.config, "MAX_WORKERS", 1)
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
+    monkeypatch.setattr(
+        main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "achievements.csv")
+    )
+    monkeypatch.setattr(api, "log", Mock())
+    monkeypatch.setattr(main, "log", Mock())
+    session = Mock()
+
+    def get_response(url: str, *, params: dict[str, object], timeout: int) -> Mock:
+        assert timeout == 10
+        appid = params["appid"]
+        response = Mock(status_code=200)
+        if "/GetPlayerAchievements/" in url:
+            response.json.return_value = {"playerstats": {"success": True}}
+        elif appid == 10:
+            response.json.return_value = {
+                "game": {
+                    "gameName": "Example",
+                    "gameVersion": "1",
+                    "availableGameStats": {"stats": [{"name": "example"}]},
+                }
+            }
+        else:
+            response.json.return_value = {
+                "game": {"availableGameStats": {"achievements": [{"name": "FIRST"}]}}
+            }
+        return response
+
+    session.get.side_effect = get_response
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    games: list[Game] = [
+        {"appid": 10, "name": "No achievements", "playtime_forever": 0},
+        {"appid": 20, "name": "Inconclusive", "playtime_forever": 0},
+    ]
+
+    achievements = main.fetch_all_achievements(games)
+    main.save_outputs({}, games, achievements)
+
+    with open(main.config.ACHIEVEMENTS_FILE, encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert (rows[0]["Achievements Total"], rows[0]["Achievements Unlocked"]) == (
+        "0",
+        "0",
+    )
+    assert (rows[1]["Achievements Total"], rows[1]["Achievements Unlocked"]) == (
+        "",
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "payload"),
+    [
+        (400, {"playerstats": {"success": False, "error": "Private profile"}}),
+        (
+            403,
+            {"playerstats": {"success": False, "error": "Requested app has no stats"}},
+        ),
+        (200, {"playerstats": {"success": False}}),
+        (200, {"playerstats": {"success": True, "error": "Unexpected error"}}),
+        (200, {"playerstats": {"success": True, "achievements": None}}),
+        (200, {"playerstats": {}}),
+        (200, {"playerstats": {"success": True}, "error": "Unexpected error"}),
+    ],
+)
+def test_fetch_achievements_rejects_unconfirmed_player_responses(
+    monkeypatch: MonkeyPatch, status_code: int, payload: object
+) -> None:
+    """Do not use schema-based classification for unrelated or malformed replies."""
+    response = Mock(status_code=status_code)
+    response.json.return_value = payload
+    if status_code >= 400:
+        failure_response = Response()
+        failure_response.status_code = status_code
+        response.raise_for_status.side_effect = req_exceptions.HTTPError(
+            response=failure_response
+        )
+    session = Mock()
+    session.get.return_value = response
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    monkeypatch.setattr(api, "log", Mock())
+
+    def skip_wait(_seconds: float) -> None:
+        pass
+
+    monkeypatch.setattr("tenacity.nap.time.sleep", skip_wait)
+
+    assert main.fetch_achievements(10) == (10, None, None)
+    assert all(
+        call.args[0].endswith("/GetPlayerAchievements/v1/")
+        for call in session.get.call_args_list
+    )
+
+
+def test_fetch_achievements_does_not_retry_non_json_http_400(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Keep an unrecognized HTTP 400 unavailable without querying the schema."""
+    response = Mock(status_code=400)
+    response.json.side_effect = ValueError("invalid JSON")
+    failure_response = Response()
+    failure_response.status_code = 400
+    response.raise_for_status.side_effect = req_exceptions.HTTPError(
+        response=failure_response
+    )
+    session = Mock()
+    session.get.return_value = response
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    monkeypatch.setattr(api, "log", Mock())
+
+    assert main.fetch_achievements(10) == (10, None, None)
     session.get.assert_called_once()
 
 

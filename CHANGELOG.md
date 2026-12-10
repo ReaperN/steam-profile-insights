@@ -6,21 +6,39 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-10
+
+### Breaking changes in 3.0.0
+
+- Remove the `extract_reviews_playwright` compatibility alias. Use
+  `extract_reviews` from `reviews` or `app` instead.
+
+### Fixed in 3.0.0
+
+- Mask Steam vanity identifiers in logs, handle review and owned-game request
+  failures without exposing their URLs, and clarify installation and export
+  documentation.
+- Report CSV export errors without an unhandled traceback and warn when the
+  two output files may be inconsistent.
+- Confirm games without achievements through Steam game-schema checks for
+  observed missing-list and no-stats responses; keep inconclusive data
+  unavailable.
+
 ## [2.0.1] - 2026-12-03
 
-### Fixed
+### Fixed in 2.0.1
 
 - Load bootstrap runtime dependencies from `pyproject.toml` instead of
   maintaining a duplicate package list.
 
 ## [2.0.0] - 2026-12-01
 
-### Breaking changes
+### Breaking changes in 2.0.0
 
 - Open the dashboard by default after export. Existing unattended runs must
   pass `--no-gui` to exit without opening a window.
 
-### Added
+### Added in 2.0.0
 
 - Add a local dashboard for searching reviews and filtering/sorting per-game
   achievement progress, with an adjustable near-completion threshold.
@@ -29,7 +47,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Add `--gui-only` to reopen one or both existing CSV exports without a new
   Steam request.
 
-### Changed
+### Changed in 2.0.0
 
 - Style the Tkinter dashboard with a dark appearance and blue accents, without
   an additional GUI framework.
@@ -45,7 +63,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Classify achievement progress in 5% steps and default the adjustable
   near-completion threshold to 90%.
 
-### Reliability
+### Reliability in 2.0.0
 
 - Initialize the local virtual environment before importing runtime
   dependencies and accept the documented `--no-venv` option.
@@ -55,7 +73,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Resolve missing review game titles from the Steam Store for the dashboard
   and CSV export.
 
-### Documentation
+### Documentation in 2.0.0
 
 - Explain Steam data flows, external service boundaries, and local CSV handling.
 - Document Python helpers and tests, and clarify achievement request limits.
@@ -109,9 +127,11 @@ uses [Semantic Versioning](https://semver.org/).
 - Dependabot configuration for Python and GitHub Actions dependencies.
 - Threat model and MIT licensing.
 
+[3.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.0
 [2.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v2.0.1
-[1.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.0
-[1.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.1
-[1.0.2]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.2
-[1.0.3]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.3
+[2.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v2.0.0
 [1.0.4]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.4
+[1.0.3]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.3
+[1.0.2]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.2
+[1.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.1
+[1.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v1.0.0
