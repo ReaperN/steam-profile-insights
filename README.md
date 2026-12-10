@@ -138,6 +138,11 @@ setx STEAM_VANITY "YourVanityName"
 
 Restart VS Code or open a new terminal after using `setx`.
 
+On Windows, if a setting is absent from the process environment, the application
+also checks the current user's environment in the Windows registry. A non-empty
+process environment value takes precedence, so a new terminal may still be needed
+to pick up a changed value.
+
 To verify the variables in a new PowerShell session:
 
 ```powershell
@@ -146,8 +151,8 @@ if ($env:STEAM_ID) { "STEAM_ID is set" }
 if ($env:STEAM_VANITY) { "STEAM_VANITY is set" }
 ```
 
-The application validates all three values before starting the workflow.
-Missing values raise a `ConfigurationError`.
+The application checks that all three values are present before starting the
+workflow. Missing values raise a `ConfigurationError`.
 
 #### macOS/Linux
 
@@ -285,7 +290,7 @@ out of the global Python installation.
 
 ### Install the release wheel
 
-Download the version 2.0.0 wheel from the
+Download the version 3.0.0 wheel from the
 [GitHub Releases](https://github.com/ReaperN/steam-profile-insights/releases)
 page and install it into a virtual environment:
 
@@ -294,7 +299,7 @@ Windows PowerShell:
 ```powershell
 py -3.13 -m venv venv
 .\venv\Scripts\Activate.ps1
-python -m pip install .\steam_review_achievement_scraper-2.0.0-py3-none-any.whl
+python -m pip install .\steam_review_achievement_scraper-3.0.0-py3-none-any.whl
 steam-exporter
 ```
 
@@ -305,7 +310,7 @@ macOS/Linux:
 ```bash
 python3.13 -m venv venv
 source ./venv/bin/activate
-python -m pip install ./steam_review_achievement_scraper-2.0.0-py3-none-any.whl
+python -m pip install ./steam_review_achievement_scraper-3.0.0-py3-none-any.whl
 steam-exporter
 ```
 
@@ -354,6 +359,18 @@ recorded playtime. This increases the number of requests; concurrency is bounded
 and transient failures are retried. Failed achievement requests are logged and
 represented by empty achievement fields in the output.
 
+An empty player achievement list is exported as `0/0`. For the observed
+success-without-achievements response and the specific HTTP 400 "Requested app
+has no stats" response, the application makes an additional Steam game-schema
+request. If that schema confirms no achievements, the export records `0/0` and
+the dashboard shows **No achievements**. An unavailable or inconclusive schema
+leaves the achievement fields empty and the dashboard shows **Unavailable**.
+Schema requests use the same retry policy and can increase the number of API
+requests.
+
+Run a new export to update existing CSVs with these classifications;
+`--gui-only` displays the existing files without contacting Steam.
+
 ## Output Files
 
 The script writes these files in the current working directory:
@@ -366,7 +383,10 @@ The script writes these files in the current working directory:
 
 Both CSVs are fully written to temporary files before replacing the existing
 outputs. A failure while generating either CSV leaves the previous files
-untouched. The log uses a rotating file handler with up to three backup files.
+untouched. The replacements are separate operations: if the second replacement
+fails, the two CSVs can contain data from different runs. Export write errors stop
+the command with a warning and are recorded in the log. The log uses a rotating
+file handler with up to three backup files.
 
 Review text and game names are untrusted input. Values beginning with `=`, `+`,
 `-`, or `@` are prefixed before export to prevent spreadsheet formula
@@ -377,7 +397,8 @@ execution. Treat the CSV files as data rather than executable content.
 The application contacts three Steam services:
 
 - The Steam Web API receives the configured API key and SteamID when the
-  application requests the owned game list and achievement data.
+  application requests the owned game list and achievement data. Additional
+  game-schema checks send the API key and AppID, but not the SteamID.
 - Steam Community receives requests for the configured vanity profile's
   review pages.
 - The Steam Store receives AppIDs for reviews whose game titles are absent from
@@ -532,8 +553,14 @@ This project is available under the [MIT License](LICENSE).
 
 ## Logging and Secrets
 
-The logging wrapper masks configured API keys and SteamIDs and redacts `key=`
-query parameter values in logged messages.
+The logging wrapper masks configured API keys, SteamIDs, and vanity names, and
+redacts `key=` query parameter values in logged messages. If a configured vanity
+contains characters that require URL encoding, its encoded form is masked too.
+Steam Community `/id/` URL segments and standalone relative `/id/` paths are
+also masked even when they do not match the configured vanity. Review network
+request failures and owned-game request or response-validation failures are
+logged and stop the command without printing the request URL. Invalid or
+unsupported review pages can still raise a parsing error.
 
 Do not commit API keys, generated CSV files, logs, or the local virtual
 environment. These generated or sensitive files are excluded by `.gitignore`.

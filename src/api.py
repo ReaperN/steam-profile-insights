@@ -5,7 +5,7 @@ import email.utils
 import random
 import threading
 from collections.abc import Iterable, Mapping
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from requests import Session
 from requests import exceptions as req_exceptions
@@ -17,6 +17,7 @@ from models import Game
 
 MAX_RETRY_ATTEMPTS = 3
 thread_local = threading.local()
+SchemaCandidate = Literal["missing_list", "no_stats"]
 
 
 def get_session() -> Session:
@@ -143,13 +144,100 @@ def parse_achievements_response(data: object) -> list[Mapping[str, Any]]:
     return achievements
 
 
+def _schema_candidate(data: object, status_code: int) -> SchemaCandidate | None:
+    """Identify the observed player-response shapes that warrant a schema check."""
+    if not isinstance(data, Mapping):
+        return None
+    data = cast(Mapping[str, object], data)
+    stats = data.get("playerstats")
+    if not isinstance(stats, Mapping) or "error" in data:
+        return None
+    stats = cast(Mapping[str, object], stats)
+    if "achievements" in stats:
+        return None
+    if status_code == 200 and stats.get("success") is True and "error" not in stats:
+        return "missing_list"
+    if (
+        status_code == 400
+        and stats.get("success") is False
+        and stats.get("error") == "Requested app has no stats"
+    ):
+        return "no_stats"
+    return None
+
+
 @retry(
     wait=wait_for_achievement_retry,
     stop=stop_after_attempt(MAX_RETRY_ATTEMPTS + 1),
     retry=retry_if_exception(is_retryable_achievement_error),
     reraise=True,
 )
-def _fetch_achievements_with_retry(appid: int) -> tuple[int, int, int]:
+def _schema_confirms_no_achievements(appid: int, candidate: SchemaCandidate) -> bool:
+    """Confirm an observed no-achievement response using the game's schema."""
+    response = get_session().get(
+        "https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/",
+        params={"key": config.API_KEY.get(), "appid": appid},
+        timeout=10,
+    )
+    response.raise_for_status()
+    if response.status_code != 200:
+        raise ValueError(f"Steam schema response for {appid} has unexpected status")
+    data: object = response.json()
+    if not isinstance(data, Mapping):
+        raise ValueError(f"Steam schema response for {appid} must be a JSON object")
+    data = cast(Mapping[str, object], data)
+    game = data.get("game")
+    if "error" in data or not isinstance(game, Mapping):
+        raise ValueError(f"Steam schema response for {appid} has invalid game data")
+    game = cast(Mapping[str, object], game)
+    if "error" in game or game.get("success") is False:
+        raise ValueError(f"Steam schema response for {appid} reports an error")
+    if "availableGameStats" not in game:
+        return candidate == "no_stats" and not game
+    stats = game["availableGameStats"]
+    if not isinstance(stats, Mapping):
+        raise ValueError(f"Steam schema response for {appid} has invalid stats")
+    stats = cast(Mapping[str, object], stats)
+    if "error" in stats:
+        raise ValueError(f"Steam schema response for {appid} reports a stats error")
+    if "achievements" in stats:
+        definitions = stats["achievements"]
+        if not isinstance(definitions, list):
+            raise ValueError(
+                f"Steam schema response for {appid} has invalid achievements"
+            )
+        return not definitions
+    name = game.get("gameName")
+    version = game.get("gameVersion")
+    # Steam can return an empty game name for a valid schema.
+    if not isinstance(name, str) or not isinstance(version, str) or not version.strip():
+        return False
+    if not stats:
+        return True
+    stat_definitions = stats.get("stats")
+    if not isinstance(stat_definitions, list):
+        return False
+    stat_definitions = cast(list[object], stat_definitions)
+
+    def valid_stat(item: object) -> bool:
+        if not isinstance(item, Mapping):
+            return False
+        stat = cast(Mapping[str, object], item)
+        stat_name = stat.get("name")
+        return isinstance(stat_name, str) and bool(stat_name.strip())
+
+    return bool(stat_definitions) and all(valid_stat(item) for item in stat_definitions)
+
+
+@retry(
+    wait=wait_for_achievement_retry,
+    stop=stop_after_attempt(MAX_RETRY_ATTEMPTS + 1),
+    retry=retry_if_exception(is_retryable_achievement_error),
+    reraise=True,
+)
+def _fetch_achievements_with_retry(
+    appid: int,
+) -> tuple[int, int, int] | SchemaCandidate:
     """Fetch and summarize one game's achievements with retry handling."""
     params = {"key": config.API_KEY.get(), "steamid": config.STEAM_ID, "appid": appid}
     response = get_session().get(
@@ -157,8 +245,20 @@ def _fetch_achievements_with_retry(appid: int) -> tuple[int, int, int]:
         params=params,
         timeout=10,
     )
+    if response.status_code == 400:
+        try:
+            data: object = response.json()
+        except ValueError:
+            data = None
+        candidate = _schema_candidate(data, response.status_code)
+        if candidate is not None:
+            return candidate
     response.raise_for_status()
-    achievements = parse_achievements_response(response.json())
+    data = response.json()
+    candidate = _schema_candidate(data, response.status_code)
+    if candidate is not None:
+        return candidate
+    achievements = parse_achievements_response(data)
     return (
         appid,
         len(achievements),
@@ -169,7 +269,18 @@ def _fetch_achievements_with_retry(appid: int) -> tuple[int, int, int]:
 def fetch_achievements(appid: int) -> tuple[int, int | None, int | None]:
     """Fetch one game's achievement totals, logging recoverable failures."""
     try:
-        return _fetch_achievements_with_retry(appid)
+        result = _fetch_achievements_with_retry(appid)
+        if isinstance(result, tuple):
+            return result
+        if _schema_confirms_no_achievements(appid, result):
+            return appid, 0, 0
+        log(
+            f"Achievement data unavailable for {appid}: "
+            "Steam schema does not confirm zero achievements.",
+            source="fetch_achievements",
+            level="warning",
+        )
+        return appid, None, None
     except (req_exceptions.RequestException, ValueError) as error:
         log(
             f"Failed to load achievements for {appid}: {error}",

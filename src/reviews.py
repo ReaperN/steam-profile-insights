@@ -220,7 +220,3 @@ def extract_reviews() -> dict[int, str]:
                 )
             reviews.update(page_reviews)
     return reviews
-
-
-# Preserve the previously exported API name for existing callers.
-extract_reviews_playwright = extract_reviews

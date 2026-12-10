@@ -21,9 +21,10 @@ HTTP review scraping, generated files, and CI workflows.
    source code, virtual environment, generated files, and the user account.
 2. **Steam services:** Steam Web API responses and Steam Community web pages
    are external inputs and are not trusted blindly. Steam receives the API key
-   and SteamID for API calls, while Steam Community receives the configured
-   profile identifier and review-page requests. The Steam Store receives AppIDs
-   for reviewed games missing from the owned game list.
+   and SteamID for player API calls; game-schema checks send the API key and
+   AppID without the SteamID. Steam Community receives the configured profile
+   identifier and review-page requests. The Steam Store receives AppIDs for
+   reviewed games missing from the owned game list.
 3. **CI environment:** GitHub Actions executes repository code and handles
    build artifacts. Repository secrets must not be exposed to untrusted pull
    requests.
@@ -32,13 +33,13 @@ HTTP review scraping, generated files, and CI workflows.
 
 | Threat | Mitigation |
 | --- | --- |
-| API keys or SteamIDs appear in logs | Centralized masking redacts configured secrets and `key=` query parameters. |
+| API keys, SteamIDs, or vanity names appear in logs | Centralized masking redacts configured identifiers, including an encoded configured vanity when applicable, and `key=` query parameters. Review and owned-game request failures stop the command without printing the request URL. |
 | Secrets are committed accidentally | Local users are directed to the OS keyring; environment variables remain an alternative for CI and unattended runs. Generated logs, CSV files, and virtual environments are ignored. |
 | Exported text is interpreted as a spreadsheet formula | CSV text beginning with `=`, `+`, `-`, or `@` is prefixed before export. |
 | Modified local CSV files contain invalid dashboard data | GUI-only mode validates the expected columns and numeric fields used by the dashboard and reports malformed exports instead of silently displaying incomplete data. |
 | Unexpected Steam JSON breaks processing | Runtime validators reject malformed response structures and invalid field types. |
 | Transient API failures cause incomplete results | Retry handling covers transient failures, considers `Retry-After` on HTTP 429 up to 60 seconds, and uses capped jittered backoff. |
-| Excessive API requests | Achievement requests cover all owned games and use a bounded worker pool. |
+| Excessive API requests | Achievement requests cover all owned games and use a bounded worker pool; selected responses require an additional schema check. |
 | Invalid or incomplete review pages produce misleading results | Review page structure is validated, collapsed content is rejected, and an explicitly configured page limit is reported when more reviews are available. |
 | Dependency or workflow changes introduce risk | Dependabot monitors pip and GitHub Actions dependencies; CI runs linting, strict type checks, tests, and syntax checks. |
 | Untrusted pull requests access release permissions | Release publishing is restricted to tag pushes and uses a separate workflow with explicit `contents: write` permission. |
@@ -54,6 +55,8 @@ HTTP review scraping, generated files, and CI workflows.
 - The OS keyring protects the API key at rest for local use; the environment
   variable fallback remains exposed to the local process when configured.
 - CSV output is not encrypted and should be protected by the host filesystem.
+- The two CSV replacements are not atomic as a pair; a failure during the
+  second replacement can leave exports from different runs.
 - CSV consumers should still treat exported data as untrusted input.
 - GUI-only mode reads local CSVs as-is; spreadsheet-safety prefixes remain in
   displayed text and must not be interpreted as evidence that the file is trusted.

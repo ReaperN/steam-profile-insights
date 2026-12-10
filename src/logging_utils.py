@@ -4,6 +4,7 @@ import logging
 import logging.handlers
 import re
 from typing import Literal
+from urllib.parse import quote
 
 from config import config
 
@@ -13,25 +14,54 @@ def mask_secrets(text: object) -> str | None:
     if text is None:
         return text
     value = str(text)
+    spans: list[tuple[int, int, str]] = []
+
+    def collect(pattern: str, replacement: str, flags: int = 0) -> None:
+        """Collect the sensitive span from capture group 1 of each match."""
+        for match in re.finditer(pattern, value, flags):
+            start, end = match.span(1)
+            spans.append((start, end, replacement))
+
+    if config.STEAM_VANITY:
+        for vanity in {config.STEAM_VANITY, quote(config.STEAM_VANITY, safe="")}:
+            collect(
+                rf"(?<![A-Za-z0-9])({re.escape(vanity)})(?![A-Za-z0-9])",
+                "<REDACTED_VANITY>",
+                re.IGNORECASE,
+            )
+    collect(
+        r"(?:(?:https?:)?//(?:[A-Za-z0-9-]+\.)*steamcommunity\.com"
+        r"(?::[0-9]+)?|(?<![A-Za-z0-9_/]))/id/([^/?#\s]+)",
+        "<REDACTED_VANITY>",
+        re.IGNORECASE,
+    )
     api = config.API_KEY.get()
     if api:
-        value = re.sub(
-            rf"(?<![A-Za-z0-9]){re.escape(api)}(?![A-Za-z0-9])",
+        collect(
+            rf"(?<![A-Za-z0-9])({re.escape(api)})(?![A-Za-z0-9])",
             "<REDACTED_API_KEY>",
-            value,
         )
     if config.STEAM_ID:
-        value = re.sub(
-            rf"(?<![A-Za-z0-9]){re.escape(config.STEAM_ID)}(?![A-Za-z0-9])",
+        collect(
+            rf"(?<![A-Za-z0-9])({re.escape(config.STEAM_ID)})(?![A-Za-z0-9])",
             "<REDACTED_STEAMID>",
-            value,
         )
-    return re.sub(
-        r"([?&]key=)[^&\s]+",
-        r"\1<REDACTED>",
-        value,
-        flags=re.IGNORECASE,
-    )
+    collect(r"[?&]key=([^&\s]+)", "<REDACTED>", re.IGNORECASE)
+
+    merged: list[tuple[int, int, str]] = []
+    for start, end, replacement in sorted(spans):
+        if merged and start < merged[-1][1]:
+            previous_start, previous_end, previous_replacement = merged[-1]
+            merged[-1] = (
+                previous_start,
+                max(previous_end, end),
+                replacement if replacement == previous_replacement else "<REDACTED>",
+            )
+        else:
+            merged.append((start, end, replacement))
+    for start, end, replacement in reversed(merged):
+        value = value[:start] + replacement + value[end:]
+    return value
 
 
 logger = logging.getLogger("steam_scraper")
