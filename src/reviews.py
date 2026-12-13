@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup, Tag
 from bs4.element import Comment, NavigableString
 
 from config import config
+from http_utils import get_limited_response
 from logging_utils import log
 
 _APP_ID = re.compile(r"/app/(\d+)(?:/|$)")
@@ -198,11 +199,20 @@ def extract_reviews() -> dict[int, str]:
         session.headers["User-Agent"] = "Mozilla/5.0"
         for page_num in count(1):
             log(f"Loading review page {page_num}.", source="extract_reviews")
-            response = session.get(base_url, params={"p": page_num}, timeout=30)
+            response, response_text = get_limited_response(
+                session,
+                base_url,
+                params={"p": page_num},
+                headers={},
+                timeout=30,
+                allowed_hosts=frozenset(
+                    {"steamcommunity.com", "www.steamcommunity.com"}
+                ),
+            )
             response.raise_for_status()
             if config.MAX_PAGES is not None and page_num > config.MAX_PAGES:
                 # The extra page is only a truncation probe, not part of the export.
-                soup = _load_review_page(response.text, page_num)
+                soup = _load_review_page(response_text, page_num)
                 if soup.select_one(".review_box") is not None:
                     message = (
                         f"Review page limit ({config.MAX_PAGES}) reached; "
@@ -211,7 +221,7 @@ def extract_reviews() -> dict[int, str]:
                     log(message, source="extract_reviews", level="warning")
                     print(f"Warning: {message}")
                 break
-            page_reviews = parse_review_page(response.text, page_num)
+            page_reviews = parse_review_page(response_text, page_num)
             if not page_reviews:
                 break
             if reviews.keys() & page_reviews.keys():

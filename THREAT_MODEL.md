@@ -38,11 +38,13 @@ HTTP review scraping, generated files, and CI workflows.
 | Exported text is interpreted as a spreadsheet formula | CSV text beginning with `=`, `+`, `-`, or `@` is prefixed before export. |
 | Modified local CSV files contain invalid dashboard data | GUI-only mode validates the expected columns and numeric fields used by the dashboard and reports malformed exports instead of silently displaying incomplete data. |
 | Unexpected Steam JSON breaks processing | Runtime validators reject malformed response structures and invalid field types. |
+| Untrusted HTTP responses consume excessive memory or redirect requests outside the service | External responses are streamed with a 10 MiB limit; HTTPS requests and redirects are restricted to endpoint-specific Steam hosts, and redirects are bounded. |
 | Transient API failures cause incomplete results | Retry handling covers transient failures, considers `Retry-After` on HTTP 429 up to 60 seconds, and uses capped jittered backoff. |
 | Excessive API requests | Achievement requests cover all owned games and use a bounded worker pool; selected responses require an additional schema check. |
 | Invalid or incomplete review pages produce misleading results | Review page structure is validated, collapsed content is rejected, and an explicitly configured page limit is reported when more reviews are available. |
-| Dependency or workflow changes introduce risk | Dependabot monitors pip and GitHub Actions dependencies; CI runs linting, strict type checks, tests, and syntax checks. |
-| Untrusted pull requests access release permissions | Release publishing is restricted to tag pushes and uses a separate workflow with explicit `contents: write` permission. |
+| Known vulnerable dependencies enter the build | Dependabot monitors pip and GitHub Actions dependencies; CI and release builds run `pip-audit`. |
+| Modified workflow actions or unreviewed code gain release permissions | CI and release actions are pinned to commit SHAs; builds run with read-only repository permission and attest artifacts, while a separate publish job alone receives `contents: write`. Release tag creation is restricted to administrators and existing release tags cannot be changed or deleted. Before building, the workflow checks tag/version consistency, main-branch ancestry, dependency audit, syntax, lint, types, and tests. |
+| Release artifacts are modified or their contents are unclear | SHA-256 checksums, a CycloneDX SBOM, and GitHub artifact attestations are published with release files. |
 
 ## Residual Risks
 
@@ -50,8 +52,15 @@ HTTP review scraping, generated files, and CI workflows.
   the host environment or other local software.
 - Steam Community HTML and its link-preview format can change; unsupported
   formatting may require parser updates.
+- Steam responses larger than the configured 10 MiB limit are rejected; an
+  unusually large profile may require a deliberate, endpoint-specific limit
+  adjustment.
 - Runtime validation checks the response contract used by this application but
   does not prove that all Steam fields are semantically correct.
+- Release checks run from the tagged commit and cannot independently protect
+  against a malicious administrator creating a tag with a modified workflow.
+  Ruleset administrators can change tag protection. The protected `main`
+  ruleset requires pull requests and CI, but not a human approval.
 - The OS keyring protects the API key at rest for local use; the environment
   variable fallback remains exposed to the local process when configured.
 - CSV output is not encrypted and should be protected by the host filesystem.

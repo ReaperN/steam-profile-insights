@@ -20,6 +20,7 @@ import bootstrap
 import config as config_module
 import exports as exports_module
 import logging_utils
+from http_utils import HttpResponseError
 from models import Game
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -30,6 +31,36 @@ def load_fixture(name: str) -> object:
     """Load a sanitized API fixture from the test fixture directory."""
     with open(FIXTURES_DIR / name, encoding="utf-8") as file:
         return json.load(file)
+
+
+@pytest.fixture(autouse=True)
+def mock_limited_http(monkeypatch: MonkeyPatch) -> None:
+    """Keep API unit tests focused on parsing and orchestration."""
+
+    def get_limited_response(
+        session: Mock,
+        url: str,
+        *,
+        params: object,
+        headers: object,
+        timeout: int,
+        allowed_hosts: frozenset[str],
+    ) -> tuple[Mock, str]:
+        response = session.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=timeout,
+            stream=True,
+            allow_redirects=False,
+        )
+        try:
+            response_text = json.dumps(response.json())
+        except (TypeError, ValueError):
+            response_text = ""
+        return response, response_text
+
+    monkeypatch.setattr(api, "get_limited_response", get_limited_response)
 
 
 def test_source_entry_point_bootstraps_before_importing_dependencies(
@@ -523,6 +554,10 @@ def test_non_retryable_achievement_statuses():
         response.status_code = status_code
         error = req_exceptions.HTTPError(response=response)
         assert not main.is_retryable_achievement_error(error)
+    assert not main.is_retryable_achievement_error(HttpResponseError("oversized"))
+    assert not main.is_retryable_achievement_error(
+        req_exceptions.TooManyRedirects()
+    )
 
 
 def test_fetch_all_achievements_includes_games_without_playtime(
@@ -600,7 +635,10 @@ def test_fetch_review_game_names_resolves_and_logs_missing_titles(
     session.get.assert_any_call(
         "https://store.steampowered.com/api/appdetails",
         params={"appids": 20, "filters": "basic"},
+        headers={},
         timeout=10,
+        stream=True,
+        allow_redirects=False,
     )
     log.assert_called_once()
     assert "30" in log.call_args.args[0]
@@ -1064,7 +1102,13 @@ def test_confirmed_achievement_counts_reach_csv(
     monkeypatch.setattr(main, "log", Mock())
     session = Mock()
 
-    def get_response(url: str, *, params: dict[str, object], timeout: int) -> Mock:
+    def get_response(
+        url: str,
+        *,
+        params: dict[str, object],
+        timeout: int,
+        **_kwargs: object,
+    ) -> Mock:
         assert timeout == 10
         appid = params["appid"]
         response = Mock(status_code=200)

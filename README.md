@@ -290,8 +290,8 @@ out of the global Python installation.
 
 ### Install the release wheel
 
-Download the version 3.0.1 wheel from the
-[GitHub Releases](https://github.com/ReaperN/steam-profile-insights/releases)
+Download the version 3.0.2 wheel from the
+[GitHub Release](https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.2)
 page and install it into a virtual environment:
 
 Windows PowerShell:
@@ -299,7 +299,7 @@ Windows PowerShell:
 ```powershell
 py -3.13 -m venv venv
 .\venv\Scripts\Activate.ps1
-python -m pip install .\steam_review_achievement_scraper-3.0.1-py3-none-any.whl
+python -m pip install .\steam_review_achievement_scraper-3.0.2-py3-none-any.whl
 steam-exporter
 ```
 
@@ -310,7 +310,7 @@ macOS/Linux:
 ```bash
 python3.13 -m venv venv
 source ./venv/bin/activate
-python -m pip install ./steam_review_achievement_scraper-3.0.1-py3-none-any.whl
+python -m pip install ./steam_review_achievement_scraper-3.0.2-py3-none-any.whl
 steam-exporter
 ```
 
@@ -486,11 +486,15 @@ Security is treated as an engineering concern throughout the project:
 - configured API keys are masked in logged messages and can be stored in the
   operating-system keyring for local use
 - external Steam responses are validated before processing
+- external HTTP responses have size limits and endpoint-specific HTTPS
+  redirect allowlists
 - user-controlled CSV text is sanitized against spreadsheet formula injection
 - retry behavior distinguishes transient failures from permanent HTTP errors
-- CI and release publishing use separate workflows; release publishing
-  explicitly requests `contents: write` permission
-- release assets include SHA-256 checksums for integrity verification
+- CI and release builds use least-privilege permissions, SHA-pinned actions,
+  and dependency auditing; only the separate publish job receives
+  `contents: write`
+- release assets include SHA-256 checksums, a CycloneDX SBOM, and GitHub
+  artifact attestations
 - Dependabot, `SECURITY.md`, and the documented reporting process support
   ongoing maintenance and responsible disclosure
 
@@ -506,8 +510,13 @@ git tag -a v1.0.0 -m "Release v1.0.0"
 git push origin v1.0.0
 ```
 
-The release workflow builds a wheel using Python 3.13 and attaches it to a GitHub
-Release. It does not publish to PyPI.
+Only repository administrators can create `v*` tags, and existing `v*` tags
+cannot be moved or deleted without changing the repository rulesets. The release
+workflow verifies that the tagged commit is in the protected `main` history and
+the tag matches the project version. Syntax, lint, type, test, and dependency
+audit checks must pass before the build and automatic publication. The release
+includes the Python 3.13 wheel, source archives, checksums, a CycloneDX SBOM,
+and GitHub artifact attestations. It does not publish to PyPI.
 
 Dependabot checks Python and GitHub Actions dependencies weekly. Dependency
 updates still require review and passing CI before they are merged.

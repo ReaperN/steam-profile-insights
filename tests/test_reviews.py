@@ -38,7 +38,28 @@ def mock_session(monkeypatch: MonkeyPatch, *pages: str) -> MagicMock:
         response.text = html
         responses.append(response)
     session.get.side_effect = responses
+
+    def get_limited_response(
+        request_session: MagicMock,
+        url: str,
+        *,
+        params: object,
+        headers: object,
+        timeout: int,
+        allowed_hosts: frozenset[str],
+    ) -> tuple[Mock, str]:
+        response = request_session.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=timeout,
+            stream=True,
+            allow_redirects=False,
+        )
+        return response, response.text
+
     monkeypatch.setattr(reviews.requests, "Session", lambda: session)
+    monkeypatch.setattr(reviews, "get_limited_response", get_limited_response)
     monkeypatch.setattr(reviews.config, "STEAM_VANITY", "example")
     monkeypatch.setattr(reviews.config, "MAX_PAGES", None)
     monkeypatch.setattr(reviews, "log", Mock())
