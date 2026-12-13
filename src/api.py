@@ -2,6 +2,7 @@
 
 import datetime
 import email.utils
+import json
 import random
 import threading
 from collections.abc import Iterable, Mapping
@@ -12,6 +13,7 @@ from requests import exceptions as req_exceptions
 from tenacity import retry, retry_if_exception, stop_after_attempt
 
 from config import config
+from http_utils import HttpResponseError, get_limited_response
 from logging_utils import log
 from models import Game
 
@@ -29,6 +31,8 @@ def get_session() -> Session:
 
 def is_retryable_achievement_error(error: BaseException) -> bool:
     """Return whether an achievement request should be retried."""
+    if isinstance(error, (HttpResponseError, req_exceptions.TooManyRedirects)):
+        return False
     if isinstance(error, req_exceptions.HTTPError):
         status_code = error.response.status_code if error.response is not None else None
         return status_code == 429 or (
@@ -174,15 +178,18 @@ def _schema_candidate(data: object, status_code: int) -> SchemaCandidate | None:
 )
 def _schema_confirms_no_achievements(appid: int, candidate: SchemaCandidate) -> bool:
     """Confirm an observed no-achievement response using the game's schema."""
-    response = get_session().get(
+    response, response_text = get_limited_response(
+        get_session(),
         "https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/",
         params={"key": config.API_KEY.get(), "appid": appid},
+        headers={},
         timeout=10,
+        allowed_hosts=frozenset({"api.steampowered.com"}),
     )
     response.raise_for_status()
     if response.status_code != 200:
         raise ValueError(f"Steam schema response for {appid} has unexpected status")
-    data: object = response.json()
+    data: object = json.loads(response_text)
     if not isinstance(data, Mapping):
         raise ValueError(f"Steam schema response for {appid} must be a JSON object")
     data = cast(Mapping[str, object], data)
@@ -240,21 +247,24 @@ def _fetch_achievements_with_retry(
 ) -> tuple[int, int, int] | SchemaCandidate:
     """Fetch and summarize one game's achievements with retry handling."""
     params = {"key": config.API_KEY.get(), "steamid": config.STEAM_ID, "appid": appid}
-    response = get_session().get(
+    response, response_text = get_limited_response(
+        get_session(),
         "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/",
         params=params,
+        headers={},
         timeout=10,
+        allowed_hosts=frozenset({"api.steampowered.com"}),
     )
     if response.status_code == 400:
         try:
-            data: object = response.json()
+            data: object = json.loads(response_text)
         except ValueError:
             data = None
         candidate = _schema_candidate(data, response.status_code)
         if candidate is not None:
             return candidate
     response.raise_for_status()
-    data = response.json()
+    data = json.loads(response_text)
     candidate = _schema_candidate(data, response.status_code)
     if candidate is not None:
         return candidate
@@ -297,13 +307,16 @@ def fetch_games() -> list[Game]:
         "include_appinfo": True,
         "include_played_free_games": True,
     }
-    response = get_session().get(
+    response, response_text = get_limited_response(
+        get_session(),
         "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/",
         params=params,
+        headers={},
         timeout=10,
+        allowed_hosts=frozenset({"api.steampowered.com"}),
     )
     response.raise_for_status()
-    games = parse_games_response(response.json())
+    games = parse_games_response(json.loads(response_text))
     log(f"Game list loaded: {len(games)} games", source="fetch_games")
     return games
 
@@ -316,13 +329,16 @@ def fetch_games() -> list[Game]:
 )
 def _fetch_store_game_name(appid: int) -> str | None:
     """Fetch a validated Store title, or None when Steam reports no entry."""
-    response = get_session().get(
+    response, response_text = get_limited_response(
+        get_session(),
         "https://store.steampowered.com/api/appdetails",
         params={"appids": appid, "filters": "basic"},
+        headers={},
         timeout=10,
+        allowed_hosts=frozenset({"store.steampowered.com"}),
     )
     response.raise_for_status()
-    payload: object = response.json()
+    payload: object = json.loads(response_text)
     if not isinstance(payload, Mapping):
         raise ValueError(f"Steam Store response for {appid} must be a JSON object")
     payload = cast(Mapping[str, object], payload)

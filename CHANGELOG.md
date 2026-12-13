@@ -6,6 +6,18 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [3.0.2] - 2026-12-13
+
+### Security in 3.0.2
+
+- Bound Steam HTTP response sizes and restrict requests and redirects to
+  endpoint-specific HTTPS hosts.
+- Audit dependencies in CI and release builds; pin GitHub Actions to commit
+  SHAs and isolate release publishing permissions.
+- Validate release tags and publish CycloneDX SBOMs and artifact attestations.
+- Require release commits to be on `main` and pass CI-equivalent checks before
+  building and publishing release artifacts.
+
 ## [3.0.1] - 2026-12-10
 
 ### Fixed in 3.0.1
@@ -134,6 +146,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Dependabot configuration for Python and GitHub Actions dependencies.
 - Threat model and MIT licensing.
 
+[3.0.2]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.2
 [3.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.1
 [3.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.0
 [2.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v2.0.1
