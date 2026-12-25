@@ -21,10 +21,13 @@ HTTP review scraping, generated files, and CI workflows.
    source code, virtual environment, generated files, and the user account.
 2. **Steam services:** Steam Web API responses and Steam Community web pages
    are external inputs and are not trusted blindly. Steam receives the API key
-   and SteamID for player API calls; game-schema checks send the API key and
-   AppID without the SteamID. Steam Community receives the configured profile
-   identifier and review-page requests. The Steam Store receives AppIDs for
-   reviewed games missing from the owned game list.
+   and SteamID for owned-game, recently played, and player-achievement calls;
+   game-schema checks send the API key and AppID without the SteamID. Batched
+   release-year lookups send AppIDs to the Steam Web API without the API key or
+   SteamID. Steam Community receives the configured profile identifier and
+   review-page requests. The Steam Store receives AppIDs for reviewed games
+   missing from the owned list and for individual release-date fallback requests,
+   without the API key or SteamID.
 3. **CI environment:** GitHub Actions executes repository code and handles
    build artifacts. Repository secrets must not be exposed to untrusted pull
    requests.
@@ -36,11 +39,12 @@ HTTP review scraping, generated files, and CI workflows.
 | API keys, SteamIDs, or vanity names appear in logs | Centralized masking redacts configured identifiers, including an encoded configured vanity when applicable, and `key=` query parameters. Review and owned-game request failures stop the command without printing the request URL. |
 | Secrets are committed accidentally | Local users are directed to the OS keyring; environment variables remain an alternative for CI and unattended runs. Generated logs, CSV files, and virtual environments are ignored. |
 | Exported text is interpreted as a spreadsheet formula | CSV text beginning with `=`, `+`, `-`, or `@` is prefixed before export. |
-| Modified local CSV files contain invalid dashboard data | GUI-only mode validates the expected columns and numeric fields used by the dashboard and reports malformed exports instead of silently displaying incomplete data. |
+| Modified local CSV files contain invalid dashboard data | GUI-only mode validates required columns and core numeric fields. Missing or invalid optional last-played timestamps and release years are treated as unavailable; unsupported game-list sources are rejected. |
 | Unexpected Steam JSON breaks processing | Runtime validators reject malformed response structures and invalid field types. |
 | Untrusted HTTP responses consume excessive memory or redirect requests outside the service | External responses are streamed with a 10 MiB limit; HTTPS requests and redirects are restricted to endpoint-specific Steam hosts, and redirects are bounded. |
-| Transient API failures cause incomplete results | Retry handling covers transient failures, considers `Retry-After` on HTTP 429 up to 60 seconds, and uses capped jittered backoff. |
-| Excessive API requests | Achievement requests cover all owned games and use a bounded worker pool; selected responses require an additional schema check. |
+| Transient API failures cause incomplete results | Achievement, schema, game-title, and release-year batch requests retry transient failures with bounded jittered backoff and consider `Retry-After` on HTTP 429 up to 60 seconds. Failed recent-game and release-year requests are logged; unavailable data remains unavailable and the user is warned. Individual release-date fallback failures are logged and HTTP 429 stops the fallback. |
+| Excessive API requests | Achievement requests use a bounded worker pool; selected responses require an additional schema check. Release-year lookups use batches of up to 100 AppIDs. Individual Store fallback requests are limited to 30 per export, spaced by 0.5 seconds, and are not attempted for failed batches. |
+| Unreliable timestamps or release dates mislead dashboard users | Invalid timestamps and years are not displayed as valid. Local Steam `LastPlayed` values are not used because they can represent installation times. Steam release metadata uses the original date when available, otherwise the Steam date or an unambiguous Store fallback date; unknown dates stay unavailable. |
 | Invalid or incomplete review pages produce misleading results | Review page structure is validated, collapsed content is rejected, and an explicitly configured page limit is reported when more reviews are available. |
 | Known vulnerable dependencies enter the build | Dependabot monitors pip and GitHub Actions dependencies; CI and release builds run `pip-audit`. |
 | Modified workflow actions or unreviewed code gain release permissions | CI and release actions are pinned to commit SHAs; builds run with read-only repository permission and attest artifacts, while a separate publish job alone receives `contents: write`. Release tag creation is restricted to administrators and existing release tags cannot be changed or deleted. Before building, the workflow checks tag/version consistency, main-branch ancestry, dependency audit, syntax, lint, types, and tests. |
@@ -57,6 +61,16 @@ HTTP review scraping, generated files, and CI workflows.
   adjustment.
 - Runtime validation checks the response contract used by this application but
   does not prove that all Steam fields are semantically correct.
+- Steam release dates can be incomplete, inconsistent or region-dependent.
+  The Store fallback uses the individual release-date record, which can differ
+  from the original release year. The API's last-played timestamp is not
+  identified as a session start or end.
+- The recently played API covers only a limited period and does not establish
+  ownership. Its additional games are stored as a snapshot and excluded from
+  owned-game and achievement statistics.
+- Release-year fallback checks at most 30 missing games per export; remaining
+  years may stay unavailable. Rate limits or other Steam failures can also
+  leave the dashboard incomplete.
 - Release checks run from the tagged commit and cannot independently protect
   against a malicious administrator creating a tag with a modified workflow.
   Ruleset administrators can change tag protection. The protected `main`

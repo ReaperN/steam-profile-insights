@@ -14,6 +14,8 @@ from api import (
     calculate_retry_delay,
     fetch_achievements,
     fetch_games,
+    fetch_recent_games,
+    fetch_release_years,
     fetch_review_game_names,
     is_retryable_achievement_error,
     parse_achievements_response,
@@ -121,13 +123,28 @@ def main(argv: list[str] | None = None) -> None:
         default=argparse.SUPPRESS,
         help="maximum number of review pages to export (default: unlimited)",
     )
+    parser.add_argument(
+        "--skip-unvetted-apps",
+        nargs="?",
+        const="true",
+        default=argparse.SUPPRESS,
+        type=str.lower,
+        choices=("true", "false"),
+        help=(
+            "exclude unvetted games from the owned-games request "
+            "(true/false; default: false)"
+        ),
+    )
     args = parser.parse_args(argv)
     if args.gui_only and (
-        args.no_gui or args.configure_api_key or hasattr(args, "max_review_pages")
+        args.no_gui
+        or args.configure_api_key
+        or hasattr(args, "max_review_pages")
+        or hasattr(args, "skip_unvetted_apps")
     ):
         parser.error(
-            "--gui-only cannot be combined with --no-gui, --configure-api-key "
-            "or --max-review-pages"
+            "--gui-only cannot be combined with --no-gui, --configure-api-key, "
+            "--max-review-pages or --skip-unvetted-apps"
         )
     max_review_pages: int | None = getattr(args, "max_review_pages", config.MAX_PAGES)
     if not args.gui_only and max_review_pages is not None and max_review_pages < 1:
@@ -149,6 +166,7 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1)
         return
     config.MAX_PAGES = max_review_pages
+    config.SKIP_UNVETTED_APPS = getattr(args, "skip_unvetted_apps", "false") == "true"
     if args.configure_api_key:
         configure_api_key()
         return
@@ -170,6 +188,16 @@ def main(argv: list[str] | None = None) -> None:
             log(f"Failed to load games: {error}", source="main", level="error")
             print("Failed to load games; see the log for details.", file=sys.stderr)
             raise SystemExit(1) from None
+        try:
+            recent_games = fetch_recent_games()
+        except (req_exceptions.RequestException, ValueError) as error:
+            log(
+                f"Failed to load recently played games: {error}",
+                source="main",
+                level="warning",
+            )
+            print("Warning: Recently played games could not be loaded; see the log.")
+            recent_games = []
         missing_review_appids = reviews.keys() - {game["appid"] for game in games}
         review_game_names = fetch_review_game_names(missing_review_appids)
         if len(review_game_names) < len(missing_review_appids):
@@ -177,7 +205,23 @@ def main(argv: list[str] | None = None) -> None:
         print("Loading achievements in parallel...")
         ach_start = time.time()
         achievements_map = fetch_all_achievements(games)
+        known_appids = {game["appid"] for game in games}
+        for game in recent_games:
+            if game["appid"] not in known_appids:
+                recent_game: Game = {**game, "recent_only": True}
+                games = [*games, recent_game]
+                known_appids.add(game["appid"])
         print(f"Achievement loading time: {round(time.time() - ach_start, 2)} seconds")
+        print("Loading game release years...")
+        release_years = fetch_release_years(game["appid"] for game in games)
+        for game in games:
+            if game["appid"] in release_years:
+                game["release_year"] = release_years[game["appid"]]
+        missing_years = len({game["appid"] for game in games} - release_years.keys())
+        if missing_years:
+            message = f"Release years unavailable for {missing_years} games."
+            log(message, source="main", level="warning")
+            print(f"Warning: {message}")
         print("Saving CSV files...")
         try:
             save_outputs(reviews, games, achievements_map, review_game_names)

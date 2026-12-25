@@ -84,6 +84,7 @@ class Config:
     STEAM_VANITY: str | None = field(default_factory=lambda: _get_env("STEAM_VANITY"))
     MAX_PAGES: int | None = None
     MAX_WORKERS: int = 16
+    SKIP_UNVETTED_APPS: bool = False
     REVIEWS_FILE: str = "steam_reviews.csv"
     ACHIEVEMENTS_FILE: str = "steam_achievements.csv"
     LOGFILE: str = "log.txt"

@@ -5,6 +5,7 @@ import sys
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from ctypes import wintypes
+from datetime import datetime, timezone
 from pathlib import Path
 from tkinter import ttk
 from typing import Any
@@ -157,6 +158,168 @@ def test_completion_is_clamped_to_full_progress() -> None:
     )
 
     assert row.completion == 100
+
+
+def test_last_played_tab_sorts_and_displays_recent_only_games() -> None:
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"Tk display unavailable: {error}")
+    try:
+        games: list[Game] = [
+            {"appid": 1, "name": "Missing", "playtime_forever": 0},
+            {
+                "appid": 2,
+                "name": "API",
+                "playtime_forever": 60,
+                "rtime_last_played": 1700000000,
+                "release_year": 2010,
+            },
+            {
+                "appid": 3,
+                "name": "Recent",
+                "playtime_forever": 300,
+                "recent_only": True,
+                "release_year": 2022,
+            },
+            {
+                "appid": 4,
+                "name": "Earlier",
+                "playtime_forever": 10,
+                "rtime_last_played": 1600000000,
+                "release_year": 2018,
+            },
+        ]
+        instance = InsightsDashboard(root, {}, games, {})
+        tree = instance.played_tree
+        root.geometry("900x620")
+        instance.tabs.tk.call(instance.tabs, "select", 2)
+        root.update()
+        controls = next(
+            child
+            for child in tree.master.winfo_children()
+            if isinstance(child, tk.Frame)
+        )
+        assert all(
+            child.winfo_rootx() + child.winfo_width()
+            <= controls.winfo_rootx() + controls.winfo_width()
+            for child in controls.winfo_children()
+        )
+        assert tree.get_children() == ("2", "4", "1", "3")
+        expected = datetime.fromtimestamp(1700000000, tz=timezone.utc).astimezone()
+        assert tree.item("2", "values")[2] == expected.strftime("%Y-%m-%d %H:%M:%S %z")
+        assert tree.item("3", "values")[2] == "Nicht verfügbar (kürzlich)"
+        assert tree.item("1", "values")[2] == "Nicht verfügbar"
+        assert len(instance.achievement_rows) == 3
+        assert "2 von 3 Spielen gespielt" in instance.played_summary.get()
+        tree.tk.call(tree.heading("last_played", "command"))
+        assert tree.get_children() == ("4", "2", "1", "3")
+        tree.tk.call(tree.heading("game", "command"))
+        assert tree.get_children() == ("2", "4", "1", "3")
+        instance.played_search.set("api 2010")
+        assert tree.get_children() == ("2",)
+        instance.played_search.set("")
+        instance.played_year_filter.set(str(expected.year))
+        instance.release_year_filter.set("2010")
+        assert tree.get_children() == ("2",)
+        instance.release_year_filter.set("Nicht verfügbar")
+        assert tree.get_children() == ()
+    finally:
+        root.destroy()
+
+
+def test_last_played_sorting_without_display() -> None:
+    instance = InsightsDashboard.__new__(InsightsDashboard)
+    games: list[Game] = [
+        {"appid": 1, "name": "Missing", "playtime_forever": 0},
+        {
+            "appid": 2,
+            "name": "API",
+            "playtime_forever": 60,
+            "rtime_last_played": 1700000000,
+            "release_year": 2010,
+        },
+        {
+            "appid": 3,
+            "name": "Recent",
+            "playtime_forever": 300,
+            "recent_only": True,
+            "release_year": 2022,
+        },
+        {
+            "appid": 4,
+            "name": "Earlier",
+            "playtime_forever": 10,
+            "rtime_last_played": 1600000000,
+            "release_year": 2018,
+        },
+    ]
+    instance.played_games = games
+    search = Mock(spec=tk.StringVar)
+    search.get.return_value = ""
+    played_filter = Mock(spec=tk.StringVar)
+    played_filter.get.return_value = "Alle"
+    release_filter = Mock(spec=tk.StringVar)
+    release_filter.get.return_value = "Alle"
+    summary = Mock(spec=tk.StringVar)
+    instance.played_search = search
+    instance.played_year_filter = played_filter
+    instance.release_year_filter = release_filter
+    instance.played_summary = summary
+    instance._played_sort_column = "last_played"  # pyright: ignore[reportPrivateUsage]
+    instance._played_sort_descending = True  # pyright: ignore[reportPrivateUsage]
+    tree = Mock(spec=ttk.Treeview)
+    tree.get_children.return_value = ()
+    instance.played_tree = tree
+    instance._populate_played()  # pyright: ignore[reportPrivateUsage]
+    calls = tree.insert.call_args_list
+    assert [call.kwargs["iid"] for call in calls] == ["2", "4", "1", "3"]
+    expected = datetime.fromtimestamp(1700000000, tz=timezone.utc).astimezone()
+    assert calls[0].kwargs["values"][2] == expected.strftime("%Y-%m-%d %H:%M:%S %z")
+    assert calls[2].kwargs["values"][2] == "Nicht verfügbar"
+    assert calls[3].kwargs["values"][2] == "Nicht verfügbar (kürzlich)"
+    assert "2 von 3 Spielen gespielt" in summary.set.call_args.args[0]
+    tree.insert.reset_mock()
+    instance._sort_played("last_played")  # pyright: ignore[reportPrivateUsage]
+    assert [call.kwargs["iid"] for call in tree.insert.call_args_list] == [
+        "4",
+        "2",
+        "1",
+        "3",
+    ]
+    tree.insert.reset_mock()
+    search.get.return_value = "api 2010"
+    instance._populate_played()  # pyright: ignore[reportPrivateUsage]
+    assert [call.kwargs["iid"] for call in tree.insert.call_args_list] == ["2"]
+    tree.insert.reset_mock()
+    search.get.return_value = ""
+    played_filter.get.return_value = str(expected.year)
+    release_filter.get.return_value = "2018"
+    instance._populate_played()  # pyright: ignore[reportPrivateUsage]
+    assert not tree.insert.called
+    release_filter.get.return_value = "2010"
+    instance._populate_played()  # pyright: ignore[reportPrivateUsage]
+    assert [call.kwargs["iid"] for call in tree.insert.call_args_list] == ["2"]
+    tree.insert.reset_mock()
+    played_filter.get.return_value = "Nicht verfügbar"
+    release_filter.get.return_value = "2022"
+    instance._populate_played()  # pyright: ignore[reportPrivateUsage]
+    assert [call.kwargs["iid"] for call in tree.insert.call_args_list] == ["3"]
+    tree.insert.reset_mock()
+    played_filter.get.return_value = "Alle"
+    release_filter.get.return_value = "Alle"
+    search.get.return_value = str(expected.year)
+    instance._populate_played()  # pyright: ignore[reportPrivateUsage]
+    assert [call.kwargs["iid"] for call in tree.insert.call_args_list] == ["2"]
+    tree.insert.reset_mock()
+    search.get.return_value = ""
+    instance._sort_played("release_year")  # pyright: ignore[reportPrivateUsage]
+    assert [call.kwargs["iid"] for call in tree.insert.call_args_list] == [
+        "3",
+        "4",
+        "2",
+        "1",
+    ]
 
 
 @pytest.mark.parametrize(("key", "amount"), [("Up", 1), ("Down", -1)])
