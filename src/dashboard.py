@@ -6,11 +6,12 @@ import tkinter as tk
 from collections.abc import Mapping
 from ctypes import wintypes
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from tkinter import ttk
 
 from logging_utils import log
-from models import AchievementResult, Game
+from models import AchievementResult, Game, local_played_time
 
 BACKGROUND = "#11151B"
 PANEL = "#191F28"
@@ -46,6 +47,17 @@ PROGRESS_MESSAGES = (
     "Final stretch",
 )
 DEFAULT_THRESHOLD = 90
+ALL_YEARS = "Alle"
+UNKNOWN_YEAR = "Nicht verfügbar"
+
+
+def _year_matches(year: int | None, selected: str) -> bool:
+    """Match an optional year against a filter selection."""
+    return (
+        selected == ALL_YEARS
+        or (selected == UNKNOWN_YEAR and year is None)
+        or (year is not None and selected == str(year))
+    )
 
 
 def configure_windows_title_bar(root: tk.Tk) -> None:
@@ -233,7 +245,10 @@ class InsightsDashboard:
             for appid, text in reviews.items()
         ]
         self.achievement_rows: list[AchievementRow] = []
+        self.played_games = games
         for game in games:
+            if game.get("recent_only"):
+                continue
             result = achievements_map.get(game["appid"])
             self.achievement_rows.append(
                 AchievementRow(
@@ -246,11 +261,17 @@ class InsightsDashboard:
             )
         self.review_search = tk.StringVar(root)
         self.achievement_search = tk.StringVar(root)
+        self.played_search = tk.StringVar(root)
+        self.played_year_filter = tk.StringVar(root, value=ALL_YEARS)
+        self.release_year_filter = tk.StringVar(root, value=ALL_YEARS)
+        self.played_summary = tk.StringVar(root)
         self.status_filter = tk.StringVar(root, value="All")
         self.threshold = tk.StringVar(root, value=str(DEFAULT_THRESHOLD))
         self.achievement_summary = tk.StringVar(root)
         self._sort_column = "progress"
         self._sort_descending = True
+        self._played_sort_column = "last_played"
+        self._played_sort_descending = True
         self.metric_values: dict[str, tk.Label] = {}
         self.metric_details: dict[str, tk.Label] = {}
 
@@ -262,8 +283,10 @@ class InsightsDashboard:
         self.tabs.pack(fill=tk.BOTH, expand=True)
         self._create_reviews_tab(self.tabs)
         self._create_achievements_tab(self.tabs)
+        self._create_played_tab(self.tabs)
         self._populate_reviews()
         self._populate_achievements()
+        self._populate_played()
 
     def _configure_styles(self) -> None:
         """Style the native widgets to match the dashboard."""
@@ -681,6 +704,169 @@ class InsightsDashboard:
     def _on_review_search(self, *_args: str) -> None:
         """Refresh review results when the search variable changes."""
         self._populate_reviews()
+
+    def _create_played_tab(self, notebook: ttk.Notebook) -> None:
+        """Create a sortable table of last-played timestamps."""
+        frame = tk.Frame(notebook, bg=BACKGROUND, padx=4, pady=10)
+        notebook.add(frame, text="Zuletzt gespielt")
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        controls = tk.Frame(frame, bg=BACKGROUND)
+        controls.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        controls.columnconfigure(1, weight=1)
+        tk.Label(controls, text="Name / Jahr", bg=BACKGROUND, fg=MUTED).grid(
+            row=0, column=0, padx=(0, 6)
+        )
+        tk.Entry(
+            controls,
+            textvariable=self.played_search,
+            bg=PANEL_HIGHLIGHT,
+            fg=TEXT,
+            insertbackground=TEXT,
+            relief=tk.FLAT,
+            font=("Segoe UI", 10),
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 12))
+        played_years = {
+            played.year
+            for game in self.played_games
+            if (played := local_played_time(game.get("rtime_last_played"))) is not None
+        }
+        release_years = {
+            year
+            for game in self.played_games
+            if (year := game.get("release_year")) is not None
+        }
+        for column, label, variable, years in (
+            (2, "Zuletzt gespielt", self.played_year_filter, played_years),
+            (4, "Veröffentlicht", self.release_year_filter, release_years),
+        ):
+            tk.Label(controls, text=label, bg=BACKGROUND, fg=MUTED).grid(
+                row=0, column=column, padx=(0, 6)
+            )
+            ttk.Combobox(
+                controls,
+                textvariable=variable,
+                values=(
+                    ALL_YEARS,
+                    UNKNOWN_YEAR,
+                    *map(str, sorted(years, reverse=True)),
+                ),
+                state="readonly",
+                width=17,
+            ).grid(row=0, column=column + 1, padx=(0, 12))
+        for variable in (
+            self.played_search,
+            self.played_year_filter,
+            self.release_year_filter,
+        ):
+            variable.trace_add("write", self._on_played_filter)
+        self.played_tree = ttk.Treeview(
+            frame, columns=("game", "release_year", "last_played"), show="headings"
+        )
+        for column, heading in (
+            ("game", "Game"),
+            ("release_year", "Veröffentlicht"),
+            ("last_played", "Zuletzt gespielt"),
+        ):
+            self.played_tree.heading(
+                column,
+                text=heading,
+                command=lambda selected=column: self._sort_played(selected),
+            )
+        self.played_tree.column("game", width=400, stretch=True)
+        self.played_tree.column("release_year", width=145, stretch=False)
+        self.played_tree.column("last_played", width=260, stretch=False)
+        scrollbar = ttk.Scrollbar(
+            frame, command=lambda *args: _scroll_vertical(self.played_tree, *args)
+        )
+        self.played_tree.configure(yscrollcommand=partial(_update_scrollbar, scrollbar))
+        self.played_tree.grid(row=1, column=0, sticky="nsew")
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        tk.Label(
+            frame,
+            textvariable=self.played_summary,
+            anchor=tk.W,
+            bg=BACKGROUND,
+            fg=TEXT,
+        ).grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        tk.Label(
+            frame,
+            text="Local time (UTC offset) · Recently: within 2 weeks before export",
+            anchor=tk.W,
+            bg=BACKGROUND,
+            fg=MUTED,
+        ).grid(row=3, column=0, sticky="ew", pady=(4, 0))
+
+    def _on_played_filter(self, *_args: str) -> None:
+        """Refresh the played-games table after a filter change."""
+        self._populate_played()
+
+    def _sort_played(self, column: str) -> None:
+        """Toggle the sort direction or select a new sort column."""
+        if self._played_sort_column == column:
+            self._played_sort_descending = not self._played_sort_descending
+        else:
+            self._played_sort_column = column
+            self._played_sort_descending = column != "game"
+        self._populate_played()
+
+    def _populate_played(self) -> None:
+        """Display timestamps in local time, keeping unavailable values last."""
+        rows: list[tuple[Game, datetime | None]] = []
+        query = self.played_search.get().casefold().split()
+        for game in self.played_games:
+            played = local_played_time(game.get("rtime_last_played"))
+            played_year = played.year if played is not None else None
+            release_year = game.get("release_year")
+            searchable = f"{game['name']} {played_year or ''} {release_year or ''}"
+            if (
+                all(term in searchable.casefold() for term in query)
+                and _year_matches(played_year, self.played_year_filter.get())
+                and _year_matches(release_year, self.release_year_filter.get())
+            ):
+                rows.append((game, played))
+        if self._played_sort_column == "game":
+            rows.sort(
+                key=lambda row: row[0]["name"].casefold(),
+                reverse=self._played_sort_descending,
+            )
+        elif self._played_sort_column == "release_year":
+            rows.sort(
+                key=lambda row: row[0].get("release_year", 0),
+                reverse=self._played_sort_descending,
+            )
+            rows.sort(key=lambda row: row[0].get("release_year") is None)
+        else:
+            rows.sort(
+                key=lambda row: row[0].get("rtime_last_played", 0) if row[1] else 0,
+                reverse=self._played_sort_descending,
+            )
+            rows.sort(key=lambda row: row[1] is None)
+        for item in self.played_tree.get_children():
+            self.played_tree.delete(item)
+        for game, played in rows:
+            self.played_tree.insert(
+                "",
+                tk.END,
+                iid=str(game["appid"]),
+                values=(
+                    game["name"],
+                    game.get("release_year", UNKNOWN_YEAR),
+                    played.strftime("%Y-%m-%d %H:%M:%S %z")
+                    if played is not None
+                    else (
+                        "Nicht verfügbar (kürzlich)"
+                        if game.get("recent_only")
+                        else "Nicht verfügbar"
+                    ),
+                ),
+            )
+        owned = [game for game in self.played_games if not game.get("recent_only")]
+        played_count = sum(game["playtime_forever"] > 0 for game in owned)
+        self.played_summary.set(
+            f"Bibliothek: {played_count} von {len(owned)} Spielen gespielt "
+            f"· Treffer: {len(rows)}"
+        )
 
     def _populate_reviews(self) -> None:
         """Filter review rows and select the first visible result."""

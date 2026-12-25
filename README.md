@@ -36,8 +36,13 @@ automatically when run outside one.
 - Browser-free review scraping with Requests and BeautifulSoup
 - Steam link preview text and spoiler text included in review exports
 - Steam Web API integration
+- Include Steam's unvetted games (including profile-limited games) by default;
+  optionally exclude them from the owned-games API request
 - Tkinter dashboard with a dark appearance and blue accents for searching
   reviews and filtering/sorting per-game achievement progress
+- A sortable "Zuletzt gespielt" tab with local date, time and UTC offset
+- Search games by name or year and filter independently by last-played and
+  release year; show the number of played games in the owned library
 - `--gui-only` option to reopen existing CSV exports without contacting Steam
 - Native dark dashboard title bar on Windows 11; other platforms use their
   window manager's styling
@@ -251,6 +256,54 @@ not modified, and no Steam credentials are required for this mode. Text is
 displayed as stored, including any spreadsheet-safety prefix; playtime is
 reconstructed from the exported rounded hours.
 
+The "Zuletzt gespielt" tab uses Steam's `rtime_last_played` when available.
+This timestamp is not identified as a session start or end. Missing or invalid
+values appear as "Nicht verfügbar". Local `LastPlayed` values are not used:
+they can reflect installation rather than play. Previously exported local
+timestamps are also ignored.
+
+The tab additionally includes games returned by `GetRecentlyPlayedGames` but
+missing from `GetOwnedGames`. Steam's recent list covers the two weeks before
+the export; when no exact timestamp is provided, such a game is labeled
+"Nicht verfügbar (kürzlich)" and sorted with other unavailable timestamps.
+These entries do not count as owned games and are not included in achievement
+statistics. They and their source are saved in the achievements CSV for offline
+use, so the recent indicator refers to the time of export, not the current time.
+If the recent-games request fails, a warning is shown and logged. Older CSVs
+without last-played columns show unavailable timestamps until a new export.
+
+The tab's search accepts game names and years; the two year filters can be
+combined and include an option for missing values. The last-played year is
+derived from the timestamp in the system's local time zone. It is not a history
+of every year in which the game was played. Release years come from Steam's
+store metadata: the original release date is preferred, with the Steam release
+date used when the original is unavailable. Steam's dates may be incomplete or
+region-dependent; the lookup uses its US store context. For games missing a
+year in a successful batch response, the app checks Steam Store's individual
+release-date records, up to 30 per export. It stops those checks if rate
+limited; failed batches are not expanded into individual requests. This
+fallback uses the Store's individual release-date record, which can differ from
+the original release year. Upcoming or unknown release dates appear as
+unavailable. Release years are saved in the
+achievements CSV; old exports need a new online export to populate them.
+The played count is the number of owned-list entries with positive recorded
+playtime divided by the owned-list total. Recently played-only entries are
+excluded because ownership is not established by that API.
+
+By default, the owned-games request sends `skip_unvetted_apps=false`, including
+unvetted games such as those with limited profile features. To request Steam's
+filtered list instead, run:
+
+```powershell
+python main.py --skip-unvetted-apps=true
+```
+
+Use `--skip-unvetted-apps=false` to explicitly include them again. The option
+applies only to `GetOwnedGames`: the separate recent-games API does not provide
+the same filter, so a recently played game omitted from the owned list may
+still appear in the "Zuletzt gespielt" tab. This option cannot be used with
+`--gui-only`, which reads an existing snapshot without making an API request.
+
 The review scraper processes all available review pages by default. To limit
 the export, pass `--max-review-pages`, for example
 `python main.py --max-review-pages 50`. When a limit is set, the scraper checks
@@ -290,8 +343,8 @@ out of the global Python installation.
 
 ### Install the release wheel
 
-Download the version 3.0.2 wheel from the
-[GitHub Release](https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.2)
+Download the version 3.1.0 wheel from the
+[GitHub Release](https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.1.0)
 page and install it into a virtual environment:
 
 Windows PowerShell:
@@ -299,7 +352,7 @@ Windows PowerShell:
 ```powershell
 py -3.13 -m venv venv
 .\venv\Scripts\Activate.ps1
-python -m pip install .\steam_review_achievement_scraper-3.0.2-py3-none-any.whl
+python -m pip install .\steam_review_achievement_scraper-3.1.0-py3-none-any.whl
 steam-exporter
 ```
 
@@ -310,7 +363,7 @@ macOS/Linux:
 ```bash
 python3.13 -m venv venv
 source ./venv/bin/activate
-python -m pip install ./steam_review_achievement_scraper-3.0.2-py3-none-any.whl
+python -m pip install ./steam_review_achievement_scraper-3.1.0-py3-none-any.whl
 steam-exporter
 ```
 
@@ -380,7 +433,7 @@ The script writes these files in the current working directory:
 | File                     | Contents                                                              |
 | ------------------------ | --------------------------------------------------------------------- |
 | `steam_reviews.csv`      | `AppID`, game title, and review text                                  |
-| `steam_achievements.csv` | AppID, title, playtime, achievement totals, and completion percentage |
+| `steam_achievements.csv` | AppID, title, playtime, achievement totals, completion and last-played data |
 | `log.txt`                | Application log                                                       |
 
 Both CSVs are fully written to temporary files before replacing the existing
@@ -399,8 +452,11 @@ execution. Treat the CSV files as data rather than executable content.
 The application contacts three Steam services:
 
 - The Steam Web API receives the configured API key and SteamID when the
-  application requests the owned game list and achievement data. Additional
-  game-schema checks send the API key and AppID, but not the SteamID.
+  application requests owned games, recently played games, and achievement
+  data. Additional game-schema checks send the API key and AppID, but not the
+  SteamID. Batched store metadata requests send AppIDs but neither the API key
+  nor the SteamID. Individual Store release-date fallback requests also send
+  AppIDs without the API key or SteamID.
 - Steam Community receives requests for the configured vanity profile's
   review pages.
 - The Steam Store receives AppIDs for reviews whose game titles are absent from
@@ -583,6 +639,6 @@ The following features are intentionally outside the current scope:
 - achievement caching, because achievement definitions can change
 - global achievement statistics for unplayed games
 - JSON export
-- additional Steam metadata such as genre, publisher, or release date
+- additional Steam metadata such as genre or publisher
 - packaging for distribution through PyPI
 - network-dependent tests

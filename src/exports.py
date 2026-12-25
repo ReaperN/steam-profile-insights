@@ -11,7 +11,7 @@ from typing import TypeAlias
 
 from config import config
 from logging_utils import log
-from models import AchievementResult, Game
+from models import AchievementResult, Game, local_played_time
 
 CsvValue: TypeAlias = str | int | float | None
 CsvRow: TypeAlias = dict[str, CsvValue]
@@ -25,6 +25,10 @@ ACHIEVEMENT_FIELDS = [
     "Achievements Unlocked",
     "Completion %",
 ]
+LAST_PLAYED_FIELD = "Last Played (Unix)"
+LAST_PLAYED_SOURCE_FIELD = "Last Played Source"
+GAME_LIST_SOURCE_FIELD = "Game List Source"
+RELEASE_YEAR_FIELD = "Release Year"
 
 
 def sanitize_csv_text(value: str) -> str:
@@ -99,6 +103,12 @@ def save_outputs(
                 "Achievements Total": total,
                 "Achievements Unlocked": unlocked,
                 "Completion %": completion,
+                LAST_PLAYED_FIELD: game.get("rtime_last_played"),
+                LAST_PLAYED_SOURCE_FIELD: "",
+                GAME_LIST_SOURCE_FIELD: (
+                    "Recently played" if game.get("recent_only") else ""
+                ),
+                RELEASE_YEAR_FIELD: game.get("release_year"),
             }
         )
 
@@ -110,7 +120,15 @@ def save_outputs(
         )
         temporary_paths.append(
             _write_temporary_csv(
-                config.ACHIEVEMENTS_FILE, ACHIEVEMENT_FIELDS, achievement_rows
+                config.ACHIEVEMENTS_FILE,
+                [
+                    *ACHIEVEMENT_FIELDS,
+                    LAST_PLAYED_FIELD,
+                    LAST_PLAYED_SOURCE_FIELD,
+                    GAME_LIST_SOURCE_FIELD,
+                    RELEASE_YEAR_FIELD,
+                ],
+                achievement_rows,
             )
         )
         os.replace(temporary_paths[0], config.REVIEWS_FILE)
@@ -212,13 +230,33 @@ def load_outputs() -> tuple[
                 raise ValueError(
                     f"{achievements_path}: invalid or duplicate achievement data"
                 ) from error
-            games.append(
-                {
-                    "appid": appid,
-                    "name": row["Game Title"],
-                    "playtime_forever": minutes,
-                }
-            )
+            game: Game = {
+                "appid": appid,
+                "name": row["Game Title"],
+                "playtime_forever": minutes,
+            }
+            raw_last_played = row.get(LAST_PLAYED_FIELD, "")
+            try:
+                last_played = int(raw_last_played)
+            except ValueError:
+                last_played = 0
+            source = row.get(LAST_PLAYED_SOURCE_FIELD, "")
+            if local_played_time(last_played) is not None and source == "":
+                game["rtime_last_played"] = last_played
+            list_source = row.get(GAME_LIST_SOURCE_FIELD, "")
+            if list_source == "Recently played":
+                game["recent_only"] = True
+            elif list_source:
+                raise ValueError(f"{achievements_path}: invalid game list source")
+            raw_year = row.get(RELEASE_YEAR_FIELD, "")
+            if raw_year:
+                try:
+                    year = int(raw_year)
+                except ValueError:
+                    year = 0
+                if 1900 <= year <= 2099:
+                    game["release_year"] = year
+            games.append(game)
             achievements[appid] = AchievementResult(total, unlocked)
 
     return reviews, games, achievements, review_names

@@ -6,6 +6,23 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] - 2026-12-25
+
+### Added in 3.1.0
+
+- Add a sortable last-played tab with API timestamps in local time.
+- Include recently played games missing from the owned-game list, and preserve
+  their source for offline dashboards without counting them as owned.
+- Include unvetted games in the owned-games request by default; allow opting
+  out with `--skip-unvetted-apps=true`.
+- Add name/year search, separate last-played and release-year filters, and
+  played/owned totals to the last-played tab. Store release years for offline use.
+- Check individual Steam Store release dates when batch metadata lacks a year.
+
+### Fixed in 3.1.0
+
+- Ignore local Steam timestamps that can instead represent installation times.
+
 ## [3.0.2] - 2026-12-13
 
 ### Security in 3.0.2

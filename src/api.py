@@ -4,7 +4,9 @@ import datetime
 import email.utils
 import json
 import random
+import re
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from typing import Any, Literal, cast
 
@@ -15,9 +17,12 @@ from tenacity import retry, retry_if_exception, stop_after_attempt
 from config import config
 from http_utils import HttpResponseError, get_limited_response
 from logging_utils import log
-from models import Game
+from models import Game, local_played_time
 
 MAX_RETRY_ATTEMPTS = 3
+STORE_BATCH_SIZE = 100
+STORE_FALLBACK_LIMIT = 30
+STORE_FALLBACK_DELAY = 0.5
 thread_local = threading.local()
 SchemaCandidate = Literal["missing_list", "no_stats"]
 
@@ -111,7 +116,11 @@ def parse_games_response(data: object) -> list[Game]:
             raise ValueError(
                 f"Steam game at index {index} has invalid appid, name, or playtime"
             )
-        games.append({"appid": appid, "name": name, "playtime_forever": playtime})
+        game: Game = {"appid": appid, "name": name, "playtime_forever": playtime}
+        last_played = raw_game.get("rtime_last_played")
+        if isinstance(last_played, int) and local_played_time(last_played) is not None:
+            game["rtime_last_played"] = last_played
+        games.append(game)
     return games
 
 
@@ -306,6 +315,7 @@ def fetch_games() -> list[Game]:
         "steamid": config.STEAM_ID,
         "include_appinfo": True,
         "include_played_free_games": True,
+        "skip_unvetted_apps": config.SKIP_UNVETTED_APPS,
     }
     response, response_text = get_limited_response(
         get_session(),
@@ -319,6 +329,234 @@ def fetch_games() -> list[Game]:
     games = parse_games_response(json.loads(response_text))
     log(f"Game list loaded: {len(games)} games", source="fetch_games")
     return games
+
+
+def fetch_recent_games() -> list[Game]:
+    """Fetch Steam's recently played games, without assuming exact timestamps."""
+    response, response_text = get_limited_response(
+        get_session(),
+        "https://api.steampowered.com/IPlayerService/GetRecentlyPlayedGames/v1/",
+        params={"key": config.API_KEY.get(), "steamid": config.STEAM_ID, "count": 0},
+        headers={},
+        timeout=10,
+        allowed_hosts=frozenset({"api.steampowered.com"}),
+    )
+    response.raise_for_status()
+    data: object = json.loads(response_text)
+    if not isinstance(data, Mapping):
+        raise ValueError("Steam recent-games response must be a JSON object")
+    payload = cast(Mapping[str, object], data)
+    response_data = payload.get("response")
+    if isinstance(response_data, Mapping):
+        recent = cast(Mapping[str, object], response_data)
+        if recent.get("total_count") == 0 and "games" not in recent:
+            return []
+    return parse_games_response(payload)
+
+
+@retry(
+    wait=wait_for_achievement_retry,
+    stop=stop_after_attempt(MAX_RETRY_ATTEMPTS + 1),
+    retry=retry_if_exception(is_retryable_achievement_error),
+    reraise=True,
+)
+def _fetch_release_year_batch(appids: list[int]) -> tuple[dict[int, int], set[int]]:
+    """Fetch original release years, falling back to Steam release dates."""
+    request_data = {
+        "ids": [{"appid": appid} for appid in appids],
+        "context": {"language": "english", "country_code": "US"},
+        "data_request": {
+            "include_release": True,
+            "include_best_purchase_option": False,
+        },
+    }
+    response, response_text = get_limited_response(
+        get_session(),
+        "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/",
+        params={"input_json": json.dumps(request_data, separators=(",", ":"))},
+        headers={},
+        timeout=10,
+        allowed_hosts=frozenset({"api.steampowered.com"}),
+    )
+    response.raise_for_status()
+    payload: object = json.loads(response_text)
+    if not isinstance(payload, Mapping):
+        raise ValueError("Steam Store items response must be an object")
+    response_data: object = cast(Mapping[str, object], payload).get("response")
+    if not isinstance(response_data, Mapping):
+        raise ValueError("Steam Store items response is missing 'response'")
+    items: object = cast(Mapping[str, object], response_data).get("store_items")
+    if not isinstance(items, list):
+        raise ValueError("Steam Store items response is missing 'store_items'")
+    requested = set(appids)
+    years: dict[int, int] = {}
+    fallback_candidates = requested.copy()
+    for raw_item in cast(list[object], items):
+        if not isinstance(raw_item, Mapping):
+            continue
+        item = cast(Mapping[str, object], raw_item)
+        appid = item.get("appid")
+        release: object = item.get("release")
+        if (
+            isinstance(appid, bool)
+            or not isinstance(appid, int)
+            or appid not in requested
+            or item.get("success") != 1
+            or not isinstance(release, Mapping)
+        ):
+            continue
+        release = cast(Mapping[str, object], release)
+        if release.get("is_coming_soon") is True:
+            fallback_candidates.discard(appid)
+            continue
+        for field in ("original_release_date", "steam_release_date"):
+            timestamp = release.get(field)
+            if isinstance(timestamp, bool) or not isinstance(timestamp, int):
+                continue
+            if timestamp <= 0:
+                continue
+            try:
+                year = datetime.datetime.fromtimestamp(
+                    timestamp, datetime.timezone.utc
+                ).year
+            except (ValueError, OverflowError, OSError):
+                continue
+            if 1900 <= year <= 2099:
+                years[appid] = year
+                break
+    return years, fallback_candidates - years.keys()
+
+
+def _fetch_store_release_year(appid: int) -> int | None:
+    """Fetch an unambiguous released game's year from its Store detail record."""
+    response, response_text = get_limited_response(
+        get_session(),
+        "https://store.steampowered.com/api/appdetails",
+        params={
+            "appids": appid,
+            "filters": "release_date",
+            "l": "english",
+            "cc": "us",
+        },
+        headers={},
+        timeout=10,
+        allowed_hosts=frozenset({"store.steampowered.com"}),
+    )
+    response.raise_for_status()
+    payload: object = json.loads(response_text)
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"Steam Store response for {appid} must be an object")
+    entry: object = cast(Mapping[str, object], payload).get(str(appid))
+    if not isinstance(entry, Mapping):
+        raise ValueError(f"Steam Store response for {appid} has invalid status")
+    entry = cast(Mapping[str, object], entry)
+    if not isinstance(entry.get("success"), bool):
+        raise ValueError(f"Steam Store response for {appid} has invalid status")
+    if entry["success"] is False:
+        return None
+    data: object = entry.get("data")
+    if not isinstance(data, Mapping):
+        raise ValueError(f"Steam Store response for {appid} has invalid data")
+    release: object = cast(Mapping[str, object], data).get("release_date")
+    if not isinstance(release, Mapping):
+        raise ValueError(f"Steam Store response for {appid} has invalid release data")
+    release = cast(Mapping[str, object], release)
+    if release.get("coming_soon") is not False:
+        return None
+    date = release.get("date")
+    if not isinstance(date, str):
+        return None
+    date = date.strip()
+    if re.fullmatch(r"(?:19|20)\d{2}", date):
+        return int(date)
+    match = re.fullmatch(
+        r"(?:(?P<month1>[A-Za-z]+)\s+(?P<day1>\d{1,2})|"
+        r"(?P<day2>\d{1,2})\s+(?P<month2>[A-Za-z]+)),?\s+"
+        r"(?P<year>(?:19|20)\d{2})",
+        date,
+    )
+    if match is None:
+        return None
+    months = (
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    )
+    month_name = (match.group("month1") or match.group("month2")).casefold()
+    month = next(
+        (
+            index
+            for index, name in enumerate(months, 1)
+            if month_name in (name, name[:3])
+        ),
+        0,
+    )
+    try:
+        return datetime.date(
+            int(match.group("year")),
+            month,
+            int(match.group("day1") or match.group("day2")),
+        ).year
+    except ValueError:
+        return None
+
+
+def fetch_release_years(appids: Iterable[int]) -> dict[int, int]:
+    """Look up release years in bounded batches, logging failed requests."""
+    unique_appids = sorted(set(appids))
+    years: dict[int, int] = {}
+    fallback_candidates: set[int] = set()
+    for offset in range(0, len(unique_appids), STORE_BATCH_SIZE):
+        batch = unique_appids[offset : offset + STORE_BATCH_SIZE]
+        try:
+            batch_years, candidates = _fetch_release_year_batch(batch)
+            years.update(batch_years)
+            fallback_candidates.update(candidates)
+        except (req_exceptions.RequestException, ValueError) as error:
+            log(
+                f"Failed to load release years for a batch of {len(batch)} games: "
+                f"{error}",
+                source="fetch_release_years",
+                level="warning",
+            )
+    fallback = sorted(fallback_candidates)
+    if len(fallback) > STORE_FALLBACK_LIMIT:
+        log(
+            f"Store release-date fallback limited to {STORE_FALLBACK_LIMIT} of "
+            f"{len(fallback)} games.",
+            source="fetch_release_years",
+            level="warning",
+        )
+    for index, appid in enumerate(fallback[:STORE_FALLBACK_LIMIT]):
+        if index:
+            time.sleep(STORE_FALLBACK_DELAY)
+        try:
+            year = _fetch_store_release_year(appid)
+        except (req_exceptions.RequestException, ValueError) as error:
+            log(
+                f"Failed to load Store release date for {appid}: {error}",
+                source="fetch_release_years",
+                level="warning",
+            )
+            if (
+                isinstance(error, req_exceptions.HTTPError)
+                and error.response is not None
+                and error.response.status_code == 429
+            ):
+                break
+            continue
+        if year is not None:
+            years[appid] = year
+    return years
 
 
 @retry(

@@ -493,6 +493,7 @@ def test_main_reports_csv_replacement_failure(
     monkeypatch.setattr(logging_utils, "logger", logger)
     monkeypatch.setattr(main, "extract_reviews", Mock(return_value={}))
     monkeypatch.setattr(main, "fetch_games", Mock(return_value=[]))
+    monkeypatch.setattr(main, "fetch_recent_games", Mock(return_value=[]))
     monkeypatch.setattr(main, "fetch_review_game_names", Mock(return_value={}))
     monkeypatch.setattr(main, "fetch_all_achievements", Mock(return_value={}))
     dashboard = Mock()
@@ -555,9 +556,7 @@ def test_non_retryable_achievement_statuses():
         error = req_exceptions.HTTPError(response=response)
         assert not main.is_retryable_achievement_error(error)
     assert not main.is_retryable_achievement_error(HttpResponseError("oversized"))
-    assert not main.is_retryable_achievement_error(
-        req_exceptions.TooManyRedirects()
-    )
+    assert not main.is_retryable_achievement_error(req_exceptions.TooManyRedirects())
 
 
 def test_fetch_all_achievements_includes_games_without_playtime(
@@ -597,7 +596,10 @@ def test_retryable_achievement_status():
         assert main.is_retryable_achievement_error(error)
 
 
-def test_fetch_games_uses_steam_api_response(monkeypatch: MonkeyPatch) -> None:
+@pytest.mark.parametrize("skip_unvetted", [False, True])
+def test_fetch_games_uses_steam_api_response(
+    monkeypatch: MonkeyPatch, skip_unvetted: bool
+) -> None:
     """Validate and return the owned-game records from the API response."""
     session = Mock()
     response = Mock()
@@ -606,12 +608,223 @@ def test_fetch_games_uses_steam_api_response(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(api, "get_session", lambda: session)
     monkeypatch.setattr(main.config, "API_KEY", main.Secret("test-key"))
     monkeypatch.setattr(main.config, "STEAM_ID", "test-steamid")
+    monkeypatch.setattr(main.config, "SKIP_UNVETTED_APPS", skip_unvetted)
 
     games = main.fetch_games()
 
     assert games == [{"appid": 10, "name": "Example Game", "playtime_forever": 120}]
     response.raise_for_status.assert_called_once_with()
     session.get.assert_called_once()
+    assert session.get.call_args.kwargs["params"]["skip_unvetted_apps"] is skip_unvetted
+
+
+def test_fetch_recent_games_parses_without_inventing_timestamps(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    session = Mock()
+    session.get.return_value.json.return_value = {
+        "response": {
+            "total_count": 1,
+            "games": [{"appid": 20, "name": "Recent", "playtime_forever": 50}],
+        }
+    }
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    assert api.fetch_recent_games() == [
+        {"appid": 20, "name": "Recent", "playtime_forever": 50}
+    ]
+    assert session.get.call_args.kwargs["params"]["count"] == 0
+    session.get.return_value.json.return_value = {"response": {"total_count": 0}}
+    assert api.fetch_recent_games() == []
+    session.get.return_value.json.return_value = {"response": {}}
+    with pytest.raises(ValueError):
+        api.fetch_recent_games()
+
+
+def test_release_years_use_batches_and_prefer_original_dates(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    first = Mock()
+    first.json.return_value = {
+        "response": {
+            "store_items": [
+                {
+                    "appid": 1,
+                    "success": 1,
+                    "release": {
+                        "original_release_date": 978307200,
+                        "steam_release_date": 1483228800,
+                    },
+                },
+                {
+                    "appid": 2,
+                    "success": 1,
+                    "release": {
+                        "original_release_date": 0,
+                        "steam_release_date": 1262304000,
+                    },
+                },
+                {
+                    "appid": 3,
+                    "success": 1,
+                    "release": {
+                        "steam_release_date": 1483228800,
+                        "is_coming_soon": True,
+                    },
+                },
+                {"appid": 4, "success": 1, "release": {"steam_release_date": True}},
+            ]
+        }
+    }
+    second = Mock()
+    second.json.return_value = {
+        "response": {
+            "store_items": [
+                {
+                    "appid": 101,
+                    "success": 1,
+                    "release": {"steam_release_date": 1483228800},
+                }
+            ]
+        }
+    }
+    session = Mock()
+    session.get.side_effect = [first, second]
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    fallback = Mock(return_value=None)
+    monkeypatch.setattr(api, "_fetch_store_release_year", fallback)
+    monkeypatch.setattr(api.time, "sleep", Mock())
+    assert api.fetch_release_years(range(1, 102)) == {1: 2001, 2: 2010, 101: 2017}
+    assert session.get.call_count == 2
+    queries = [
+        json.loads(call.kwargs["params"]["input_json"])
+        for call in session.get.call_args_list
+    ]
+    assert [len(query["ids"]) for query in queries] == [100, 1]
+    assert queries[0]["context"]["country_code"] == "US"
+    assert 3 not in [call.args[0] for call in fallback.call_args_list]
+
+
+def test_release_year_batch_failure_does_not_discard_other_batches(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    batch = Mock(
+        side_effect=[req_exceptions.ConnectionError("offline"), ({101: 2017}, set())]
+    )
+    logger = Mock()
+    monkeypatch.setattr(api, "_fetch_release_year_batch", batch)
+    monkeypatch.setattr(api, "log", logger)
+    assert api.fetch_release_years(range(1, 102)) == {101: 2017}
+    logger.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ({"coming_soon": False, "date": "Mar 1, 2004"}, 2004),
+        ({"coming_soon": False, "date": "21 May, 2010"}, 2010),
+        ({"coming_soon": False, "date": "1998"}, 1998),
+        ({"coming_soon": True, "date": "Mar 1, 2026"}, None),
+        ({"coming_soon": False, "date": "Coming soon 2026"}, None),
+        ({"coming_soon": False, "date": "TBA 1, 2026"}, None),
+        ({"coming_soon": False, "date": "Feb 30, 2020"}, None),
+        ({"coming_soon": False, "date": ""}, None),
+        ({"date": "Mar 1, 2004"}, None),
+    ],
+)
+def test_store_release_year_validates_dates(
+    monkeypatch: MonkeyPatch, release: dict[str, object], expected: int | None
+) -> None:
+    response = Mock()
+    response.json.return_value = {
+        "10": {"success": True, "data": {"release_date": release}}
+    }
+    session = Mock()
+    session.get.return_value = response
+    monkeypatch.setattr(api, "get_session", lambda: session)
+    assert api._fetch_store_release_year(10) == expected  # pyright: ignore[reportPrivateUsage]
+
+
+def test_release_year_fallback_only_for_missing_and_successful_batches(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    batch = Mock(
+        side_effect=[({1: 2001}, {2, 3}), req_exceptions.ConnectionError("offline")]
+    )
+    fallback = Mock(side_effect=[2002, None])
+    monkeypatch.setattr(api, "_fetch_release_year_batch", batch)
+    monkeypatch.setattr(api, "_fetch_store_release_year", fallback)
+    monkeypatch.setattr(api.time, "sleep", Mock())
+    assert api.fetch_release_years(range(1, 102)) == {1: 2001, 2: 2002}
+    assert [call.args[0] for call in fallback.call_args_list] == [2, 3]
+
+
+def test_release_year_fallback_stops_on_rate_limit(monkeypatch: MonkeyPatch) -> None:
+    response = Response()
+    response.status_code = 429
+    fallback = Mock(side_effect=req_exceptions.HTTPError(response=response))
+    monkeypatch.setattr(
+        api, "_fetch_release_year_batch", Mock(return_value=({}, {1, 2}))
+    )
+    monkeypatch.setattr(api, "_fetch_store_release_year", fallback)
+    assert api.fetch_release_years([1, 2]) == {}
+    fallback.assert_called_once_with(1)
+
+
+def test_release_year_fallback_is_bounded(monkeypatch: MonkeyPatch) -> None:
+    fallback = Mock(return_value=None)
+    logger = Mock()
+    monkeypatch.setattr(
+        api, "_fetch_release_year_batch", Mock(return_value=({}, set(range(1, 41))))
+    )
+    monkeypatch.setattr(api, "_fetch_store_release_year", fallback)
+    monkeypatch.setattr(api.time, "sleep", Mock())
+    monkeypatch.setattr(api, "log", logger)
+    assert api.fetch_release_years(range(1, 41)) == {}
+    assert fallback.call_count == api.STORE_FALLBACK_LIMIT
+    logger.assert_called_once()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_main_keeps_recent_only_games_out_of_achievement_requests(
+    monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str], fails: bool
+) -> None:
+    owned: list[Game] = [{"appid": 1, "name": "Owned", "playtime_forever": 20}]
+    recent: list[Game] = [
+        {"appid": 1, "name": "Owned", "playtime_forever": 20},
+        {"appid": 2, "name": "Recent", "playtime_forever": 30},
+    ]
+
+    def validate(_config: main.Config) -> None:
+        pass
+
+    monkeypatch.setattr(main.Config, "validate", validate)
+    monkeypatch.setattr(main, "extract_reviews", Mock(return_value={}))
+    monkeypatch.setattr(main, "fetch_games", Mock(return_value=owned))
+    recent_fetch = Mock(
+        side_effect=req_exceptions.Timeout("offline") if fails else None,
+        return_value=recent,
+    )
+    monkeypatch.setattr(main, "fetch_recent_games", recent_fetch)
+    monkeypatch.setattr(main, "fetch_review_game_names", Mock(return_value={}))
+    achievements = Mock(return_value={})
+    monkeypatch.setattr(main, "fetch_all_achievements", achievements)
+    monkeypatch.setattr(
+        main, "fetch_release_years", Mock(return_value={1: 2000, 2: 2020})
+    )
+    save = Mock()
+    monkeypatch.setattr(main, "save_outputs", save)
+    monkeypatch.setattr(main, "_open_dashboard", Mock())
+    main.main([])
+    achievements.assert_called_once_with(owned)
+    saved_games = save.call_args.args[1]
+    assert saved_games == (
+        owned
+        if fails
+        else [*owned, {**recent[1], "recent_only": True, "release_year": 2020}]
+    )
+    assert (
+        "Warning: Recently played games could not be loaded" in capsys.readouterr().out
+    ) == fails
 
 
 def test_fetch_review_game_names_resolves_and_logs_missing_titles(
@@ -659,13 +872,22 @@ def test_fetch_review_game_names_logs_request_failures(
 
 
 @pytest.mark.parametrize(
-    ("cli_args", "expected_limit"), [([], None), (["--max-review-pages", "7"], 7)]
+    ("cli_args", "expected_limit", "skip_unvetted"),
+    [
+        ([], None, False),
+        (["--max-review-pages", "7"], 7, False),
+        (["--skip-unvetted-apps=true"], None, True),
+        (["--skip-unvetted-apps", "true"], None, True),
+        (["--skip-unvetted-apps"], None, True),
+        (["--skip-unvetted-apps=false"], None, False),
+    ],
 )
 def test_main_resolves_only_missing_review_game_names(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
     cli_args: list[str],
     expected_limit: int | None,
+    skip_unvetted: bool,
 ) -> None:
     """Apply the optional page limit and pass resolved titles to both outputs."""
     reviews = {10: "Owned", 20: "Missing"}
@@ -694,14 +916,17 @@ def test_main_resolves_only_missing_review_game_names(
     monkeypatch.setattr(main, "log", Mock())
     monkeypatch.setattr(main, "extract_reviews", lambda: reviews)
     monkeypatch.setattr(main, "fetch_games", lambda: games)
+    monkeypatch.setattr(main, "fetch_recent_games", Mock(return_value=[]))
     monkeypatch.setattr(main, "fetch_review_game_names", resolve)
     monkeypatch.setattr(main, "fetch_all_achievements", fetch_achievements)
+    monkeypatch.setattr(main, "fetch_release_years", Mock(return_value={}))
     monkeypatch.setattr(main, "save_outputs", save)
     monkeypatch.setattr(main, "_open_dashboard", dashboard)
 
     main.main(cli_args)
 
     assert main.config.MAX_PAGES == expected_limit
+    assert main.config.SKIP_UNVETTED_APPS is skip_unvetted
     assert log_path.read_text(encoding="utf-8") == "previous log entries"
     resolve.assert_called_once_with({20})
     save.assert_called_once_with(reviews, games, {}, {20: "Other game"})
@@ -890,12 +1115,24 @@ def test_gui_only_accepts_large_exported_reviews(
 
 
 @pytest.mark.parametrize(
-    "other", [["--no-gui"], ["--configure-api-key"], ["--max-review-pages", "2"]]
+    "other",
+    [
+        ["--no-gui"],
+        ["--configure-api-key"],
+        ["--max-review-pages", "2"],
+        ["--skip-unvetted-apps=false"],
+    ],
 )
 def test_gui_only_rejects_incompatible_options(other: list[str]) -> None:
     """Do not silently ignore options that cannot apply to an offline dashboard."""
     with pytest.raises(SystemExit) as error:
         main.main(["--gui-only", *other])
+    assert error.value.code == 2
+
+
+def test_skip_unvetted_rejects_invalid_value() -> None:
+    with pytest.raises(SystemExit) as error:
+        main.main(["--skip-unvetted-apps=maybe"])
     assert error.value.code == 2
 
 
@@ -1219,6 +1456,78 @@ def test_owned_games_fixture_matches_contract() -> None:
     assert main.parse_games_response(load_fixture("owned_games.json")) == [
         {"appid": 10, "name": "Example Game", "playtime_forever": 120}
     ]
+
+
+@pytest.mark.parametrize("value", [None, 0, -1, True, "1700000000", 10**30])
+def test_owned_games_ignores_invalid_last_played_values(value: object) -> None:
+    """Malformed or unavailable timestamps do not invalidate the game list."""
+    payload = {
+        "response": {
+            "games": [
+                {
+                    "appid": 10,
+                    "name": "Example",
+                    "playtime_forever": 10,
+                    "rtime_last_played": value,
+                }
+            ]
+        }
+    }
+    assert main.parse_games_response(payload) == [
+        {"appid": 10, "name": "Example", "playtime_forever": 10}
+    ]
+
+
+def test_owned_games_preserves_last_played_timestamp() -> None:
+    game = {"appid": 10, "name": "Example", "playtime_forever": 10}
+    assert main.parse_games_response(
+        {"response": {"games": [{**game, "rtime_last_played": 1700000000}]}}
+    ) == [{**game, "rtime_last_played": 1700000000}]
+
+
+def test_last_played_survives_csv_round_trip_and_old_exports(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main.config, "REVIEWS_FILE", str(tmp_path / "reviews.csv"))
+    monkeypatch.setattr(main.config, "ACHIEVEMENTS_FILE", str(tmp_path / "games.csv"))
+    games: list[Game] = [
+        {
+            "appid": 1,
+            "name": "API",
+            "playtime_forever": 0,
+            "rtime_last_played": 1700000000,
+            "release_year": 2011,
+        },
+        {
+            "appid": 2,
+            "name": "Recent",
+            "playtime_forever": 0,
+            "recent_only": True,
+            "release_year": 2020,
+        },
+        {"appid": 3, "name": "None", "playtime_forever": 0},
+    ]
+    main.save_outputs({}, games, {})
+    assert exports_module.load_outputs()[1] == games
+    path = tmp_path / "games.csv"
+    with path.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    rows[1][exports_module.LAST_PLAYED_FIELD] = "1600000000"
+    rows[1][exports_module.LAST_PLAYED_SOURCE_FIELD] = "Local"
+    with path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    assert exports_module.load_outputs()[1] == games
+    with path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=exports_module.ACHIEVEMENT_FIELDS)
+        writer.writeheader()
+        writer.writerows(
+            {key: row[key] for key in exports_module.ACHIEVEMENT_FIELDS} for row in rows
+        )
+    assert all(
+        "rtime_last_played" not in game for game in exports_module.load_outputs()[1]
+    )
 
 
 def test_achievements_fixture_matches_contract() -> None:
