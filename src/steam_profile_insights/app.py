@@ -10,7 +10,7 @@ from pathlib import Path
 from requests import exceptions as req_exceptions
 from tqdm import tqdm
 
-from api import (
+from .api import (
     calculate_retry_delay,
     fetch_achievements,
     fetch_games,
@@ -21,17 +21,17 @@ from api import (
     parse_achievements_response,
     parse_games_response,
 )
-from config import (
+from .config import (
     Config,
     ConfigurationError,
     Secret,
     config,
     configure_api_key,
 )
-from exports import load_outputs, save_outputs
-from logging_utils import log
-from models import AchievementResult, Game
-from reviews import extract_reviews
+from .exports import load_outputs, save_outputs
+from .logging_utils import log
+from .models import AchievementResult, Game
+from .reviews import extract_reviews
 
 __all__ = [
     "AchievementResult",
@@ -254,7 +254,7 @@ def _open_dashboard(
 ) -> bool:
     """Open the dashboard and report whether it was available."""
     try:
-        from dashboard import DashboardUnavailableError, show_dashboard
+        from .dashboard import DashboardUnavailableError, show_dashboard
     except ModuleNotFoundError as error:
         if error.name not in {"tkinter", "_tkinter"}:
             raise

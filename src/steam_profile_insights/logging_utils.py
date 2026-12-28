@@ -6,7 +6,7 @@ import re
 from typing import Literal
 from urllib.parse import quote
 
-from config import config
+from .config import config
 
 
 def mask_secrets(text: object) -> str | None:

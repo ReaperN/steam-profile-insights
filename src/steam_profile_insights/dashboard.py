@@ -10,8 +10,8 @@ from datetime import datetime
 from functools import partial
 from tkinter import ttk
 
-from logging_utils import log
-from models import AchievementResult, Game, local_played_time
+from .logging_utils import log
+from .models import AchievementResult, Game, local_played_time
 
 BACKGROUND = "#11151B"
 PANEL = "#191F28"

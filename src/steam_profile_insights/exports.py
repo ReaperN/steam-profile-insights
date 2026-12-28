@@ -9,9 +9,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TypeAlias
 
-from config import config
-from logging_utils import log
-from models import AchievementResult, Game, local_played_time
+from .config import config
+from .logging_utils import log
+from .models import AchievementResult, Game, local_played_time
 
 CsvValue: TypeAlias = str | int | float | None
 CsvRow: TypeAlias = dict[str, CsvValue]
@@ -222,8 +222,10 @@ def load_outputs() -> tuple[
                 if (
                     appid <= 0
                     or appid in achievements
+                    or (total is None) != (unlocked is None)
                     or (total is not None and total < 0)
                     or (unlocked is not None and unlocked < 0)
+                    or (total is not None and unlocked is not None and unlocked > total)
                 ):
                     raise ValueError("invalid achievement data")
             except (ValueError, InvalidOperation) as error:

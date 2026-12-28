@@ -9,9 +9,9 @@ import requests
 from bs4 import BeautifulSoup, Tag
 from bs4.element import Comment, NavigableString
 
-from config import config
-from http_utils import get_limited_response
-from logging_utils import log
+from .config import config
+from .http_utils import get_limited_response
+from .logging_utils import log
 
 _APP_ID = re.compile(r"/app/(\d+)(?:/|$)")
 _DYNAMIC_LINK = re.compile(

@@ -14,15 +14,14 @@ from unittest.mock import Mock
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
 
-import app
-import dashboard
-from dashboard import (
+from steam_profile_insights import app, dashboard
+from steam_profile_insights.dashboard import (
     AchievementRow,
     InsightsDashboard,
     achievement_status,
     achievement_statuses,
 )
-from models import AchievementResult, Game
+from steam_profile_insights.models import AchievementResult, Game
 
 
 def test_native_title_bar_leaves_other_platforms_unchanged(
@@ -425,7 +424,7 @@ def test_achievement_filter_tracks_threshold_changes(monkeypatch: MonkeyPatch) -
             percent: AchievementResult(100, percent) for percent in (45, 50, 90, 100)
         }
         logger = Mock()
-        monkeypatch.setattr("dashboard.log", logger)
+        monkeypatch.setattr("steam_profile_insights.dashboard.log", logger)
         dashboard = InsightsDashboard(root, {}, games, achievements)
         if sys.platform == "win32" and sys.getwindowsversion().build >= 22000:
             logger.assert_not_called()

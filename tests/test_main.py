@@ -14,14 +14,12 @@ from _pytest.monkeypatch import MonkeyPatch
 from requests import Response
 from requests import exceptions as req_exceptions
 
-import api
-import app as main
-import bootstrap
-import config as config_module
-import exports as exports_module
-import logging_utils
-from http_utils import HttpResponseError
-from models import Game
+from steam_profile_insights import api, bootstrap, logging_utils
+from steam_profile_insights import app as main
+from steam_profile_insights import config as config_module
+from steam_profile_insights import exports as exports_module
+from steam_profile_insights.http_utils import HttpResponseError
+from steam_profile_insights.models import Game
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -72,12 +70,15 @@ import runpy
 import sys
 import types
 
-bootstrap = types.ModuleType("bootstrap")
 def stop_at_bootstrap():
     print("bootstrap reached")
     raise SystemExit(0)
+package = types.ModuleType("steam_profile_insights")
+package.__path__ = []
+sys.modules["steam_profile_insights"] = package
+bootstrap = types.ModuleType("steam_profile_insights.bootstrap")
 bootstrap.bootstrap = stop_at_bootstrap
-sys.modules["bootstrap"] = bootstrap
+sys.modules["steam_profile_insights.bootstrap"] = bootstrap
 runpy.run_path({str(PROJECT_ROOT / "main.py")!r}, run_name="__main__")
 """
     result = subprocess.run(
@@ -842,6 +843,7 @@ def test_fetch_review_game_names_resolves_and_logs_missing_titles(
     log = Mock()
     monkeypatch.setattr(api, "get_session", lambda: session)
     monkeypatch.setattr(api, "log", log)
+    monkeypatch.setattr(api.time, "sleep", Mock())
 
     assert api.fetch_review_game_names([30, 20, 20]) == {20: "Other Game"}
     assert session.get.call_count == 2
@@ -869,6 +871,29 @@ def test_fetch_review_game_names_logs_request_failures(
     assert api.fetch_review_game_names([20]) == {}
     log.assert_called_once()
     assert "20" in log.call_args.args[0]
+
+
+def test_fetch_review_game_names_limits_and_spaces_store_requests(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def fetch_name(appid: int) -> str:
+        return f"Game {appid}"
+
+    fetch = Mock(side_effect=fetch_name)
+    logger = Mock()
+    sleep = Mock()
+    monkeypatch.setattr(api, "_fetch_store_game_name", fetch)
+    monkeypatch.setattr(api, "log", logger)
+    monkeypatch.setattr(api.time, "sleep", sleep)
+
+    assert api.fetch_review_game_names(range(1, 41)) == {
+        appid: f"Game {appid}" for appid in range(1, 31)
+    }
+
+    assert [call.args[0] for call in fetch.call_args_list] == list(range(1, 31))
+    assert sleep.call_count == api.STORE_TITLE_LOOKUP_LIMIT - 1
+    logger.assert_called_once()
+    assert "limited to 30 of 40 games" in logger.call_args.args[0]
 
 
 @pytest.mark.parametrize(
@@ -1080,6 +1105,9 @@ def test_gui_only_rejects_malformed_exports(
         "10,Game,1,wrong,5,50",
         "10,Game,1,10,-1,50",
         "0,Game,1,10,5,50",
+        "10,Game,1,10,11,110",
+        "10,Game,1,10,,",
+        "10,Game,-1,10,5,50",
     ],
 )
 def test_gui_only_rejects_invalid_achievement_numbers(
@@ -1557,6 +1585,37 @@ def test_api_parsers_reject_invalid_contracts(
     """Reject API responses whose collections have an invalid type."""
     with pytest.raises(ValueError):
         parser(payload)
+
+
+@pytest.mark.parametrize(
+    ("appid", "playtime"),
+    [(0, 0), (-1, 0), (1, -1)],
+)
+def test_owned_games_reject_invalid_ids_and_negative_playtime(
+    appid: int, playtime: int
+) -> None:
+    with pytest.raises(ValueError, match="invalid appid, name, or playtime"):
+        api.parse_games_response(
+            {
+                "response": {
+                    "games": [
+                        {
+                            "appid": appid,
+                            "name": "Example",
+                            "playtime_forever": playtime,
+                        }
+                    ]
+                }
+            }
+        )
+
+
+@pytest.mark.parametrize("achieved", [-1, 2, True, "1"])
+def test_achievement_parser_rejects_non_binary_flags(achieved: object) -> None:
+    with pytest.raises(ValueError, match="invalid 'achieved' value"):
+        api.parse_achievements_response(
+            {"playerstats": {"achievements": [{"achieved": achieved}]}}
+        )
 
 
 def test_save_outputs_writes_reviews_and_achievements(

@@ -6,6 +6,27 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.0.0] - 2026-12-28
+
+### Breaking changes in 4.0.0
+
+- Move application modules into the `steam_profile_insights` package. Replace
+  previous top-level imports, such as `import api`, with package imports, such
+  as `from steam_profile_insights import api`.
+
+### Changed in 4.0.0
+
+- Limit Steam Store lookups for missing review titles to 30 per export and
+  space requests by 0.5 seconds.
+- Enforce Ruff formatting in CI and release checks.
+
+### Fixed in 4.0.0
+
+- Reject invalid AppIDs, negative playtime, and non-binary achievement flags
+  from Steam responses.
+- Reject offline achievement exports with inconsistent totals or negative
+  playtime.
+
 ## [3.1.0] - 2026-12-25
 
 ### Added in 3.1.0
@@ -163,6 +184,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Dependabot configuration for Python and GitHub Actions dependencies.
 - Threat model and MIT licensing.
 
+[4.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v4.0.0
+[3.1.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.1.0
 [3.0.2]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.2
 [3.0.1]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.1
 [3.0.0]: https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.0.0

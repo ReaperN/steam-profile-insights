@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from http_utils import (
+from steam_profile_insights.http_utils import (
     HttpSession,
     HttpTextResponse,
     get_limited_response,

@@ -39,11 +39,11 @@ HTTP review scraping, generated files, and CI workflows.
 | API keys, SteamIDs, or vanity names appear in logs | Centralized masking redacts configured identifiers, including an encoded configured vanity when applicable, and `key=` query parameters. Review and owned-game request failures stop the command without printing the request URL. |
 | Secrets are committed accidentally | Local users are directed to the OS keyring; environment variables remain an alternative for CI and unattended runs. Generated logs, CSV files, and virtual environments are ignored. |
 | Exported text is interpreted as a spreadsheet formula | CSV text beginning with `=`, `+`, `-`, or `@` is prefixed before export. |
-| Modified local CSV files contain invalid dashboard data | GUI-only mode validates required columns and core numeric fields. Missing or invalid optional last-played timestamps and release years are treated as unavailable; unsupported game-list sources are rejected. |
-| Unexpected Steam JSON breaks processing | Runtime validators reject malformed response structures and invalid field types. |
+| Modified local CSV files contain invalid dashboard data | GUI-only mode validates required columns and core numeric fields, including non-negative playtime and consistent achievement totals. Missing or invalid optional last-played timestamps and release years are treated as unavailable; unsupported game-list sources are rejected. |
+| Unexpected Steam JSON breaks processing | Runtime validators reject malformed response structures, non-positive AppIDs, negative playtime, and achievement flags other than 0 or 1. |
 | Untrusted HTTP responses consume excessive memory or redirect requests outside the service | External responses are streamed with a 10 MiB limit; HTTPS requests and redirects are restricted to endpoint-specific Steam hosts, and redirects are bounded. |
 | Transient API failures cause incomplete results | Achievement, schema, game-title, and release-year batch requests retry transient failures with bounded jittered backoff and consider `Retry-After` on HTTP 429 up to 60 seconds. Failed recent-game and release-year requests are logged; unavailable data remains unavailable and the user is warned. Individual release-date fallback failures are logged and HTTP 429 stops the fallback. |
-| Excessive API requests | Achievement requests use a bounded worker pool; selected responses require an additional schema check. Release-year lookups use batches of up to 100 AppIDs. Individual Store fallback requests are limited to 30 per export, spaced by 0.5 seconds, and are not attempted for failed batches. |
+| Excessive API requests | Achievement requests use a bounded worker pool; selected responses require an additional schema check. Release-year lookups use batches of up to 100 AppIDs. Individual Store release-date and missing-title lookups are each limited to 30 per export and spaced by 0.5 seconds; release-date fallbacks are not attempted for failed batches. |
 | Unreliable timestamps or release dates mislead dashboard users | Invalid timestamps and years are not displayed as valid. Local Steam `LastPlayed` values are not used because they can represent installation times. Steam release metadata uses the original date when available, otherwise the Steam date or an unambiguous Store fallback date; unknown dates stay unavailable. |
 | Invalid or incomplete review pages produce misleading results | Review page structure is validated, collapsed content is rejected, and an explicitly configured page limit is reported when more reviews are available. |
 | Known vulnerable dependencies enter the build | Dependabot monitors pip and GitHub Actions dependencies; CI and release builds run `pip-audit`. |
@@ -68,6 +68,8 @@ HTTP review scraping, generated files, and CI workflows.
 - The recently played API covers only a limited period and does not establish
   ownership. Its additional games are stored as a snapshot and excluded from
   owned-game and achievement statistics.
+- Missing review titles beyond the 30-title Store lookup limit remain blank in
+  the export.
 - Release-year fallback checks at most 30 missing games per export; remaining
   years may stay unavailable. Rate limits or other Steam failures can also
   leave the dashboard incomplete.

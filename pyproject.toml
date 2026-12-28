@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "steam-review-achievement-scraper"
-version = "3.1.0"
+version = "4.0.0"
 description = "Export Steam reviews and achievement progress to CSV files."
 readme = "README.md"
 license = "MIT"
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.scripts]
-steam-exporter = "app:main"
+steam-exporter = "steam_profile_insights.app:main"
 
 [project.optional-dependencies]
 dev = ["pip-audit>=2.9.0", "pytest>=8.0", "pyright>=1.1.390", "ruff>=0.9"]
@@ -30,18 +30,7 @@ addopts = "-q"
 pythonpath = ["src"]
 
 [tool.setuptools]
-py-modules = [
-    "api",
-    "app",
-    "bootstrap",
-    "config",
-    "dashboard",
-    "exports",
-    "http_utils",
-    "logging_utils",
-    "models",
-    "reviews",
-]
+packages = ["steam_profile_insights"]
 package-dir = {"" = "src"}
 
 [tool.ruff]
