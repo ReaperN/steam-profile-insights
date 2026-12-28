@@ -14,15 +14,17 @@ from requests import Session
 from requests import exceptions as req_exceptions
 from tenacity import retry, retry_if_exception, stop_after_attempt
 
-from config import config
-from http_utils import HttpResponseError, get_limited_response
-from logging_utils import log
-from models import Game, local_played_time
+from .config import config
+from .http_utils import HttpResponseError, get_limited_response
+from .logging_utils import log
+from .models import Game, local_played_time
 
 MAX_RETRY_ATTEMPTS = 3
 STORE_BATCH_SIZE = 100
 STORE_FALLBACK_LIMIT = 30
 STORE_FALLBACK_DELAY = 0.5
+STORE_TITLE_LOOKUP_LIMIT = 30
+STORE_TITLE_LOOKUP_DELAY = 0.5
 thread_local = threading.local()
 SchemaCandidate = Literal["missing_list", "no_stats"]
 
@@ -109,9 +111,12 @@ def parse_games_response(data: object) -> list[Game]:
         if (
             isinstance(appid, bool)
             or not isinstance(appid, int)
+            or appid <= 0
             or not isinstance(name, str)
+            or not name.strip()
             or isinstance(playtime, bool)
             or not isinstance(playtime, int)
+            or playtime < 0
         ):
             raise ValueError(
                 f"Steam game at index {index} has invalid appid, name, or playtime"
@@ -149,7 +154,11 @@ def parse_achievements_response(data: object) -> list[Mapping[str, Any]]:
             )
         achievement = cast(Mapping[str, Any], achievement)
         achieved = achievement.get("achieved")
-        if isinstance(achieved, bool) or not isinstance(achieved, int):
+        if (
+            isinstance(achieved, bool)
+            or not isinstance(achieved, int)
+            or achieved not in {0, 1}
+        ):
             raise ValueError(
                 f"Steam achievement at index {index} has an invalid 'achieved' value"
             )
@@ -601,7 +610,17 @@ def _fetch_store_game_name(appid: int) -> str | None:
 def fetch_review_game_names(appids: Iterable[int]) -> dict[int, str]:
     """Resolve missing review game titles from the Steam Store."""
     names: dict[int, str] = {}
-    for appid in sorted(set(appids)):
+    unique_appids = sorted(set(appids))
+    if len(unique_appids) > STORE_TITLE_LOOKUP_LIMIT:
+        log(
+            f"Store title lookup limited to {STORE_TITLE_LOOKUP_LIMIT} of "
+            f"{len(unique_appids)} games.",
+            source="fetch_review_game_names",
+            level="warning",
+        )
+    for index, appid in enumerate(unique_appids[:STORE_TITLE_LOOKUP_LIMIT]):
+        if index:
+            time.sleep(STORE_TITLE_LOOKUP_DELAY)
         try:
             name = _fetch_store_game_name(appid)
         except (req_exceptions.RequestException, ValueError) as error:

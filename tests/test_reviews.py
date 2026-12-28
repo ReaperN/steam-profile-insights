@@ -7,7 +7,7 @@ import pytest
 from _pytest.monkeypatch import MonkeyPatch
 from requests import exceptions as req_exceptions
 
-import reviews
+from steam_profile_insights import reviews
 
 
 def review_page(*blocks: str, script: str = "") -> str:

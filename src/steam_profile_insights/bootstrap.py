@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 VENV_DIR = "venv"
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 PYTHON_BIN = (
     os.path.join(VENV_DIR, "Scripts", "python.exe")
     if os.name == "nt"
@@ -24,9 +24,7 @@ def install_packages() -> None:
     """Install the project and its runtime dependencies."""
     print("Installing required packages...")
     subprocess.check_call([PYTHON_BIN, "-m", "pip", "install", "--upgrade", "pip"])
-    subprocess.check_call(
-        [PYTHON_BIN, "-m", "pip", "install", str(PROJECT_ROOT)]
-    )
+    subprocess.check_call([PYTHON_BIN, "-m", "pip", "install", str(PROJECT_ROOT)])
 
 
 def restart_in_venv() -> None:

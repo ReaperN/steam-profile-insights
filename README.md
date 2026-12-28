@@ -86,6 +86,12 @@ Development tools are declared in `pyproject.toml`:
 The Python modules include API documentation through module, class, and
 function docstrings.
 
+Application code lives in the `steam_profile_insights` package.
+Starting with version 4.0.0, Python imports must use this package, for example
+`from steam_profile_insights import api`; previous top-level imports such as
+`import api` are no longer provided. The `steam-exporter` command and
+`python main.py` entry point remain available.
+
 ## Configuration
 
 The application reads these environment variables:
@@ -343,8 +349,8 @@ out of the global Python installation.
 
 ### Install the release wheel
 
-Download the version 3.1.0 wheel from the
-[GitHub Release](https://github.com/ReaperN/steam-profile-insights/releases/tag/v3.1.0)
+Download the version 4.0.0 wheel from the
+[GitHub Release](https://github.com/ReaperN/steam-profile-insights/releases/tag/v4.0.0)
 page and install it into a virtual environment:
 
 Windows PowerShell:
@@ -352,7 +358,7 @@ Windows PowerShell:
 ```powershell
 py -3.13 -m venv venv
 .\venv\Scripts\Activate.ps1
-python -m pip install .\steam_review_achievement_scraper-3.1.0-py3-none-any.whl
+python -m pip install .\steam_review_achievement_scraper-4.0.0-py3-none-any.whl
 steam-exporter
 ```
 
@@ -363,7 +369,7 @@ macOS/Linux:
 ```bash
 python3.13 -m venv venv
 source ./venv/bin/activate
-python -m pip install ./steam_review_achievement_scraper-3.1.0-py3-none-any.whl
+python -m pip install ./steam_review_achievement_scraper-4.0.0-py3-none-any.whl
 steam-exporter
 ```
 
@@ -460,7 +466,9 @@ The application contacts three Steam services:
 - Steam Community receives requests for the configured vanity profile's
   review pages.
 - The Steam Store receives AppIDs for reviews whose game titles are absent from
-  the owned game list. Unavailable titles are logged and left blank in the CSV.
+  the owned game list. Lookup is limited to 30 titles per export, with requests
+  spaced by 0.5 seconds; titles beyond the limit or unavailable titles are
+  logged and left blank in the CSV.
 
 These services also receive the connecting IP address. Review text and game
 data are written to CSV files on the local machine; the application does not
@@ -529,9 +537,10 @@ GitHub Actions is configured in
 requests it runs on Python 3.13 and performs:
 
 1. syntax compilation
-2. Ruff linting
-3. strict Pyright type checking
-4. pytest
+2. Ruff formatting check
+3. Ruff linting
+4. strict Pyright type checking
+5. pytest
 
 ## Security-minded Engineering
 
@@ -569,10 +578,10 @@ git push origin v1.0.0
 Only repository administrators can create `v*` tags, and existing `v*` tags
 cannot be moved or deleted without changing the repository rulesets. The release
 workflow verifies that the tagged commit is in the protected `main` history and
-the tag matches the project version. Syntax, lint, type, test, and dependency
-audit checks must pass before the build and automatic publication. The release
-includes the Python 3.13 wheel, source archives, checksums, a CycloneDX SBOM,
-and GitHub artifact attestations. It does not publish to PyPI.
+the tag matches the project version. Syntax, formatting, lint, type, test, and
+dependency audit checks must pass before the build and automatic publication.
+The release includes the Python 3.13 wheel, source archives, checksums, a
+CycloneDX SBOM, and GitHub artifact attestations. It does not publish to PyPI.
 
 Dependabot checks Python and GitHub Actions dependencies weekly. Dependency
 updates still require review and passing CI before they are merged.
@@ -591,31 +600,31 @@ This project is available under the [MIT License](LICENSE).
 
 ## Project Files
 
-| Path                            | Purpose                                                          |
-| ------------------------------- | ---------------------------------------------------------------- |
-| `main.py`                       | Backward-compatible executable entry point                       |
-| `src/`                          | Application modules in the source layout                         |
-| `src/config.py`                 | Configuration and secret wrapper                                 |
-| `src/models.py`                 | Typed game and achievement models                                |
-| `src/api.py`                    | Steam API clients, retries, and response validation              |
-| `src/reviews.py`                | Browser-free Steam review scraper                                |
-| `src/exports.py`                | CSV export and offline dashboard data loading                    |
-| `src/dashboard.py`              | Desktop dashboard, filtering, and sorting                        |
-| `src/app.py`                    | Workflow orchestration                                           |
-| `src/bootstrap.py`              | Local virtual-environment bootstrap                              |
-| `src/logging_utils.py`          | Logging and secret masking                                       |
-| `tests/test_main.py`            | Unit and isolated integration-style tests                        |
-| `tests/test_reviews.py`         | Review parsing and pagination tests                              |
-| `tests/test_dashboard.py`       | Dashboard behavior and GUI tests                                 |
-| `tests/fixtures/`               | Sanitized Steam API response fixtures                            |
-| `pyproject.toml`                | Packaging, dependencies, pytest, Ruff, and Pyright configuration |
-| `.github/workflows/ci.yml`      | Automated quality checks                                         |
-| `.github/workflows/release.yml` | Tag-based GitHub Release workflow                                |
-| `.github/dependabot.yml`        | Automated dependency update proposals                            |
-| `SECURITY.md`                   | Security vulnerability reporting policy                          |
-| `CONTRIBUTING.md`               | Development setup and contribution workflow                      |
-| `CODE_OF_CONDUCT.md`            | Community participation standards                                |
-| `THREAT_MODEL.md`               | Assets, trust boundaries, mitigations, and residual risks        |
+| Path | Purpose |
+| --- | --- |
+| `main.py` | Backward-compatible executable entry point |
+| `src/steam_profile_insights/` | Named application package |
+| `src/steam_profile_insights/config.py` | Configuration and secret wrapper |
+| `src/steam_profile_insights/models.py` | Typed game and achievement models |
+| `src/steam_profile_insights/api.py` | Steam API clients, retries, and response validation |
+| `src/steam_profile_insights/reviews.py` | Browser-free Steam review scraper |
+| `src/steam_profile_insights/exports.py` | CSV export and offline dashboard data loading |
+| `src/steam_profile_insights/dashboard.py` | Desktop dashboard, filtering, and sorting |
+| `src/steam_profile_insights/app.py` | Workflow orchestration |
+| `src/steam_profile_insights/bootstrap.py` | Local virtual-environment bootstrap |
+| `src/steam_profile_insights/logging_utils.py` | Logging and secret masking |
+| `tests/test_main.py` | Unit and isolated integration-style tests |
+| `tests/test_reviews.py` | Review parsing and pagination tests |
+| `tests/test_dashboard.py` | Dashboard behavior and GUI tests |
+| `tests/fixtures/` | Sanitized Steam API response fixtures |
+| `pyproject.toml` | Packaging, dependencies, pytest, Ruff, and Pyright configuration |
+| `.github/workflows/ci.yml` | Automated quality checks |
+| `.github/workflows/release.yml` | Tag-based GitHub Release workflow |
+| `.github/dependabot.yml` | Automated dependency update proposals |
+| `SECURITY.md` | Security vulnerability reporting policy |
+| `CONTRIBUTING.md` | Development setup and contribution workflow |
+| `CODE_OF_CONDUCT.md` | Community participation standards |
+| `THREAT_MODEL.md` | Assets, trust boundaries, mitigations, and residual risks |
 | `.vscode/settings.json`         | Selects the project virtual environment in VS Code               |
 
 ## Logging and Secrets

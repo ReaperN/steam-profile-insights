@@ -26,6 +26,7 @@ python3.13 -m venv venv
 Run the same checks locally that are required by CI:
 
 ```text
+python -m ruff format --check main.py src tests
 python -m ruff check main.py src tests
 python -m pyright
 python -m compileall -q main.py src tests
